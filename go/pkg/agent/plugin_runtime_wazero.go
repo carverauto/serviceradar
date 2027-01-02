@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -70,12 +71,7 @@ func (m *PluginManager) executeWithWasm(ctx context.Context, assignment *pluginA
 	// from being called automatically. TinyGo's _start calls proc_exit(0) which
 	// closes the module and clears the Sys field, preventing subsequent WASI
 	// clock functions from working.
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	instance, err := runtime.InstantiateWithConfig(ctx, module.wasm, modConfig)
 	if err != nil {
@@ -251,6 +247,16 @@ func (m *PluginManager) executeStreamingWithWasm(
 	}
 
 	return nil
+}
+
+func newPluginModuleConfig(name string) wazero.ModuleConfig {
+	return wazero.NewModuleConfig().
+		WithName(name).
+		WithSysWalltime().
+		WithSysNanotime().
+		WithSysNanosleep().
+		WithRandSource(rand.Reader).
+		WithStartFunctions()
 }
 
 func (m *PluginManager) newRuntimeConfig(requestedMemoryMB int) wazero.RuntimeConfig {

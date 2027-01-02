@@ -406,4 +406,95 @@ defmodule ServiceRadar.Plugins.ConfigSchemaTest do
       assert Enum.any?(errors, &String.contains?(&1, "credentialKind"))
     end
   end
+
+  describe "hidden runtime-materialized secret fields" do
+    @asterisk_schema_path Path.expand(
+                            "../../../../../go/cmd/wasm-plugins/asterisk/config.schema.json",
+                            __DIR__
+                          )
+    @external_resource @asterisk_schema_path
+    @asterisk_schema @asterisk_schema_path |> File.read!() |> Jason.decode!()
+
+    test "rejects plaintext values in x-serviceradar-ui-hidden fields backed by secretRef" do
+      assert {:error, errors} =
+               ConfigSchema.validate_params(@asterisk_schema, %{
+                 "host" => "pbx01.example.com",
+                 "password" => Base.encode16(:crypto.strong_rand_bytes(8))
+               })
+
+      assert Enum.any?(errors, &String.contains?(&1, "password_secret_ref"))
+
+      assert {:error, ari_errors} =
+               ConfigSchema.validate_params(@asterisk_schema, %{
+                 "host" => "pbx01.example.com",
+                 "ari_password" => Base.encode16(:crypto.strong_rand_bytes(8))
+               })
+
+      assert Enum.any?(ari_errors, &String.contains?(&1, "ari_password_secret_ref"))
+    end
+
+    test "accepts unified credential refs without plaintext runtime fields" do
+      assert :ok = ConfigSchema.validate_schema(@asterisk_schema)
+
+      assert :ok =
+               ConfigSchema.validate_params(@asterisk_schema, %{
+                 "host" => "pbx01.example.com",
+                 "sip_port" => 5060,
+                 "wss_port" => 8089,
+                 "ari_base_url" => "http://pbx01.example.com:8088",
+                 "prometheus_url" => "https://pbx01.example.com:8089/metrics?target=1",
+                 "password_secret_ref" =>
+                   "credentialref:network-credential-secret:01950000-0000-7000-8000-000000000001",
+                 "ari_password_secret_ref" =>
+                   "credentialref:network-credential-secret:01950000-0000-7000-8000-000000000002"
+               })
+    end
+
+    test "rejects local secretref values, disallowed ports, and embedded URL userinfo on asterisk schema" do
+      for bad_params <- [
+            %{"host" => "pbx01.example.com", "password_secret_ref" => "secretref:password:local"},
+            %{"host" => "pbx01.example.com", "ari_password_secret_ref" => "raw-password"},
+            %{"host" => "pbx01.example.com", "sip_port" => 5061},
+            %{"host" => "pbx01.example.com", "wss_port" => 8443},
+            %{
+              "host" => "pbx01.example.com",
+              "ari_base_url" => "https://pbx01.example.com"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "ari_base_url" => "https://pbx01.example.com:8443"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "ari_base_url" => "https://probe:synthetic-pw@pbx01.example.com:8089"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "ari_base_url" => "https://pbx01.example.com:8089?site=1"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "ari_base_url" => "https://pbx01.example.com:8089#frag"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "prometheus_url" => "https://pbx01.example.com/metrics"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "prometheus_url" => "https://pbx01.example.com:9090/metrics"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "prometheus_url" => "https://probe:synthetic-pw@pbx01.example.com:8089/metrics"
+            },
+            %{
+              "host" => "pbx01.example.com",
+              "checks" => ["sip_tcp", "sip_tcp"]
+            }
+          ] do
+        assert {:error, _errors} = ConfigSchema.validate_params(@asterisk_schema, bad_params)
+      end
+    end
+  end
 end

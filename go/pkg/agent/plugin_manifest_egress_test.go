@@ -76,6 +76,7 @@ func TestOnPremApplianceManifestsDeclareAllowedNetworks(t *testing.T) {
 	t.Parallel()
 
 	manifests := []string{
+		wasmPluginManifestPath("asterisk", "plugin.yaml"),
 		wasmPluginManifestPath("unifi-protect", "plugin.yaml"),
 		wasmPluginManifestPath("unifi-protect", "plugin.stream.yaml"),
 		wasmPluginManifestPath("axis", "plugin.yaml"),

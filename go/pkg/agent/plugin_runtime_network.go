@@ -71,19 +71,31 @@ func (e *pluginExecution) hostTCPConnect(ctx context.Context, mod api.Module, ad
 		return pluginErrDenied
 	}
 
-	ip, allowed := e.resolveAllowedAddr(ctx, host)
-	if !allowed {
-		return pluginErrDenied
-	}
-
 	timeout := time.Duration(timeoutMS) * time.Millisecond
 	if timeout <= 0 {
 		timeout = e.assignment.Timeout
 	}
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port)))
+	dialCtx, cancel := ctx, func() {}
+	if timeout > 0 {
+		dialCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+
+	ip, allowed := e.resolveAllowedAddr(dialCtx, host)
+	if !allowed {
+		if errors.Is(dialCtx.Err(), context.DeadlineExceeded) {
+			return pluginErrTimeout
+		}
+		return pluginErrDenied
+	}
+
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(dialCtx, "tcp", net.JoinHostPort(ip.String(), fmt.Sprintf("%d", port)))
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(dialCtx.Err(), context.DeadlineExceeded) {
+			return pluginErrTimeout
+		}
 		return pluginErrInternal
 	}
 
@@ -235,16 +247,23 @@ func (e *pluginExecution) hasCapability(capability string) bool {
 func (e *pluginExecution) resolveAllowedAddr(ctx context.Context, host string) (netip.Addr, bool) {
 	addr, err := netip.ParseAddr(host)
 	if err == nil {
+		addr = addr.Unmap()
 		return addr, e.assignment.Permissions.allowsAddress(addr)
 	}
 
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	resolver := net.DefaultResolver
+	if e != nil && e.resolver != nil {
+		resolver = e.resolver
+	}
+
+	addrs, err := resolver.LookupIPAddr(ctx, host)
 	if err != nil || len(addrs) == 0 {
 		return netip.Addr{}, false
 	}
 
 	for _, candidate := range addrs {
 		if addr, ok := netip.AddrFromSlice(candidate.IP); ok {
+			addr = addr.Unmap()
 			if e.assignment.Permissions.allowsAddress(addr) {
 				return addr, true
 			}

@@ -318,4 +318,136 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParamsTest do
     # exempt them from every schema.
     assert {:error, _error} = validate(policy_envelope(%{"rogue_knob" => 1}))
   end
+
+  test "enforces unified credentials and policy template validation on unchanged asterisk schema" do
+    asterisk_schema =
+      "../../../../../../go/cmd/wasm-plugins/asterisk/config.schema.json"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    assert :ok =
+             validate(
+               %{
+                 "host" => "pbx01.example.com",
+                 "ari_base_url" => "https://pbx01.example.com:8089",
+                 "prometheus_url" => "https://pbx01.example.com:8089/metrics",
+                 "password_secret_ref" =>
+                   "credentialref:network-credential-secret:01950000-0000-7000-8000-000000000001"
+               },
+               source: :manual,
+               schema: asterisk_schema
+             )
+
+    assert {:error, manual_error} =
+             validate(
+               %{
+                 "host" => "pbx01.example.com",
+                 "password" => Base.encode16(:crypto.strong_rand_bytes(8))
+               },
+               source: :manual,
+               schema: asterisk_schema
+             )
+
+    assert manual_error[:field] == :params
+    assert manual_error[:message] =~ "password_secret_ref"
+
+    assert {:error, local_secret_error} =
+             validate(
+               %{
+                 "host" => "pbx01.example.com",
+                 "password_secret_ref" => "secretref:password:local-token"
+               },
+               source: :manual,
+               schema: asterisk_schema
+             )
+
+    assert local_secret_error[:field] == :params
+    assert local_secret_error[:message] =~ "password_secret_ref"
+
+    assert {:error, url_error} =
+             validate(
+               %{
+                 "host" => "pbx01.example.com",
+                 "ari_base_url" => "https://probe:synthetic-pw@pbx01.example.com:8089"
+               },
+               source: :manual,
+               schema: asterisk_schema
+             )
+
+    assert url_error[:field] == :params
+
+    assert :ok =
+             validate(
+               policy_envelope(%{
+                 "template" => %{
+                   "host" => "pbx01.example.com",
+                   "credential_broker" => @materialized_template["credential_broker"],
+                   "ari_password_secret_ref" =>
+                     "credentialref:network-credential-secret:01950000-0000-7000-8000-000000000002"
+                 }
+               }),
+               source: :policy,
+               schema: asterisk_schema
+             )
+
+    assert {:error, missing_host_error} =
+             validate(
+               policy_envelope(%{
+                 "template" => %{
+                   "ari_password_secret_ref" =>
+                     "credentialref:network-credential-secret:01950000-0000-7000-8000-000000000002"
+                 }
+               }),
+               source: :policy,
+               schema: asterisk_schema
+             )
+
+    assert missing_host_error[:field] == :params
+    assert missing_host_error[:message] =~ "host"
+
+    assert {:error, policy_plaintext_error} =
+             validate(
+               policy_envelope(%{
+                 "template" => %{
+                   "host" => "pbx01.example.com",
+                   "ari_password" => Base.encode16(:crypto.strong_rand_bytes(8))
+                 }
+               }),
+               source: :policy,
+               schema: asterisk_schema
+             )
+
+    assert policy_plaintext_error[:field] == :params
+    assert policy_plaintext_error[:message] =~ "ari_password"
+
+    assert {:error, policy_local_ref_error} =
+             validate(
+               policy_envelope(%{
+                 "template" => %{
+                   "host" => "pbx01.example.com",
+                   "password_secret_ref" => "secretref:password:local"
+                 }
+               }),
+               source: :policy,
+               schema: asterisk_schema
+             )
+
+    assert policy_local_ref_error[:field] == :params
+    assert policy_local_ref_error[:message] =~ "password_secret_ref"
+
+    assert {:error, policy_url_error} =
+             validate(
+               policy_envelope(%{
+                 "template" => %{
+                   "host" => "pbx01.example.com",
+                   "prometheus_url" => "https://probe:synthetic-pw@pbx01.example.com:8089/metrics"
+                 }
+               }),
+               source: :policy,
+               schema: asterisk_schema
+             )
+
+    assert policy_url_error[:field] == :params
+  end
 end

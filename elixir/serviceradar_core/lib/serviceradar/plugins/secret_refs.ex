@@ -199,6 +199,58 @@ defmodule ServiceRadar.Plugins.SecretRefs do
 
   def secret_ref_property?(_property), do: false
 
+  @spec hidden_runtime_secret_fields(map()) :: [{String.t(), String.t()}]
+  def hidden_runtime_secret_fields(schema) when is_map(schema) do
+    properties =
+      schema
+      |> stringify_keys()
+      |> Map.get("properties")
+
+    if is_map(properties) do
+      schema
+      |> secret_ref_fields()
+      |> Enum.flat_map(fn ref_field ->
+        runtime_field = runtime_field_name(ref_field)
+
+        if runtime_field != ref_field and
+             hidden_property?(Map.get(properties, runtime_field)) do
+          [{runtime_field, ref_field}]
+        else
+          []
+        end
+      end)
+    else
+      []
+    end
+  end
+
+  def hidden_runtime_secret_fields(_schema), do: []
+
+  @spec hidden_runtime_secret_errors(map(), map()) :: [String.t()]
+  def hidden_runtime_secret_errors(schema, params) when is_map(schema) and is_map(params) do
+    params = stringify_keys(params)
+
+    Enum.flat_map(hidden_runtime_secret_fields(schema), fn {runtime_field, ref_field} ->
+      case Map.fetch(params, runtime_field) do
+        {:ok, value} when value not in [nil, ""] ->
+          ["#{runtime_field} must not be set directly; use #{ref_field}"]
+
+        _ ->
+          []
+      end
+    end)
+  end
+
+  def hidden_runtime_secret_errors(_schema, _params), do: []
+
+  defp hidden_property?(%{} = property) do
+    property
+    |> stringify_keys()
+    |> Map.get("x-serviceradar-ui-hidden") == true
+  end
+
+  defp hidden_property?(_property), do: false
+
   @spec runtime_field_name(String.t()) :: String.t()
   def runtime_field_name(field) when is_binary(field) do
     String.replace_suffix(field, "_secret_ref", "")
@@ -522,26 +574,29 @@ defmodule ServiceRadar.Plugins.SecretRefs do
   defp direct_secret_linkage_errors(schema, params) do
     material = secret_material(params)
 
-    Enum.flat_map(secret_ref_fields(schema), fn field ->
-      ref = secret_ref_value(params, field)
+    ref_errors =
+      Enum.flat_map(secret_ref_fields(schema), fn field ->
+        ref = secret_ref_value(params, field)
 
-      cond do
-        is_nil(ref) ->
-          []
+        cond do
+          is_nil(ref) ->
+            []
 
-        not secret_ref?(ref) ->
-          ["#{field} must be a secret reference"]
+          not secret_ref?(ref) ->
+            ["#{field} must be a secret reference"]
 
-        network_credential_ref?(ref) ->
-          []
+          network_credential_ref?(ref) ->
+            []
 
-        is_nil(Map.get(material, ref)) ->
-          ["#{field} is missing linked secret material"]
+          is_nil(Map.get(material, ref)) ->
+            ["#{field} is missing linked secret material"]
 
-        true ->
-          []
-      end
-    end)
+          true ->
+            []
+        end
+      end)
+
+    ref_errors ++ hidden_runtime_secret_errors(schema, params)
   end
 
   defp template_secret_linkage_errors(schema, params) do

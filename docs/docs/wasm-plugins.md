@@ -35,6 +35,13 @@ The importer rejects `plugin.yaml` over 256 KiB or YAML that exceeds the decoder
 
 The control plane stores the manifest and config schema in the database and stores the Wasm binary in the configured package storage backend.
 
+When a `secretRef` property has a matching runtime field marked
+`x-serviceradar-ui-hidden: true`, supply the reference and leave the runtime
+field unset. Assignment validation rejects nonempty values supplied directly
+in that field. For policy assignments, Core also checks schema-declared
+properties in the `serviceradar.plugin_inputs.v1` template against the package
+config schema. Template values take precedence over matching top-level values.
+
 The exact manifest fields, the supported config JSON Schema subset, and the `serviceradar.plugin_result.v1` result schema are documented in full on the [developer portal](https://developer.serviceradar.cloud).
 
 ### Package-declared integrations

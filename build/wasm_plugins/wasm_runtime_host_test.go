@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bazelbuild/rules_go/go/runfiles"
+	"github.com/gorilla/websocket"
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
@@ -111,8 +115,11 @@ type wasmHost struct {
 	httpEnvelope func(t *testing.T, req wasmHTTPRequest) wasmHTTPEnvelopeResponse
 	// tcpDial opens a TCP connection handle for tcp_connect/tcp_read/tcp_write/tcp_close.
 	tcpDial func(t *testing.T, host string, port uint16, timeout time.Duration) (net.Conn, int32)
+	// wsTLSConfig optionally configures TLS roots/settings for default wss:// dials.
+	wsTLSConfig *tls.Config
 
 	conns      map[uint32]net.Conn
+	wsConns    map[uint32]*websocket.Conn
 	nextHandle uint32
 	// closedReads counts tcp_read calls in a row on a connection the peer closed.
 	closedReads int
@@ -126,8 +133,11 @@ type wasmHost struct {
 	telemetry        [][]byte
 	httpCalls        int
 	tcpCalls         int
+	tcpReadTimeouts  []time.Duration
+	tcpWriteTimeouts []time.Duration
 	memoryLimitPages uint32
 	lastMemoryBytes  uint32
+	lastRunDuration  time.Duration
 }
 
 func loadBuiltWasm(t *testing.T, name string) []byte {
@@ -159,6 +169,9 @@ func (h *wasmHost) run(t *testing.T, wasm []byte, export string) {
 		for _, conn := range h.conns {
 			_ = conn.Close()
 		}
+		for _, wsConn := range h.wsConns {
+			_ = wsConn.Close()
+		}
 		if err := runtime.Close(ctx); err != nil {
 			t.Error(err)
 		}
@@ -188,9 +201,11 @@ func (h *wasmHost) run(t *testing.T, wasm []byte, export string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	entryStart := time.Now()
 	if _, err := module.ExportedFunction(export).Call(ctx); err != nil {
 		t.Fatal(fmt.Errorf("%s: %w", export, err))
 	}
+	h.lastRunDuration = time.Since(entryStart)
 	if mem := module.Memory(); mem != nil {
 		h.lastMemoryBytes = mem.Size()
 	}
@@ -336,9 +351,11 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			stack[0] = api.EncodeI32(-7)
 			return
 		}
-		if timeout > 0 {
-			_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		h.tcpReadTimeouts = append(h.tcpReadTimeouts, timeout)
+		if timeout <= 0 {
+			timeout = 10 * time.Second
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
 		buf := make([]byte, bufLen)
 		n, err := conn.Read(buf)
 		if err != nil && !errors.Is(err, io.EOF) {
@@ -363,9 +380,11 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			stack[0] = api.EncodeI32(-7)
 			return
 		}
-		if timeout > 0 {
-			_ = conn.SetWriteDeadline(time.Now().Add(timeout))
+		h.tcpWriteTimeouts = append(h.tcpWriteTimeouts, timeout)
+		if timeout <= 0 {
+			timeout = 10 * time.Second
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 		n, err := conn.Write(data)
 		if err != nil {
 			stack[0] = api.EncodeI32(-5)
@@ -379,6 +398,116 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			delete(h.conns, handle)
 		}
 		h.closedReads = 0
+		stack[0] = 0
+	case "websocket_connect":
+		rawPayload := read(stack[0], stack[1])
+		timeout := time.Duration(uint32(stack[2])) * time.Millisecond
+		wsURL, headers, insecureSkipVerify, parseErr := parseTestWebSocketConnectPayload(rawPayload)
+		if parseErr != nil || wsURL == "" {
+			stack[0] = api.EncodeI32(-1)
+			return
+		}
+		parsed, err := url.Parse(wsURL)
+		if err != nil || parsed.Host == "" || parsed.Scheme != "wss" {
+			stack[0] = api.EncodeI32(-1)
+			return
+		}
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		wsConn, errCode := h.dialTestWebSocket(wsURL, headers, timeout, insecureSkipVerify)
+		if errCode < 0 {
+			stack[0] = api.EncodeI32(errCode)
+			return
+		}
+		if wsConn == nil {
+			stack[0] = api.EncodeI32(-5)
+			return
+		}
+		if h.wsConns == nil {
+			h.wsConns = make(map[uint32]*websocket.Conn)
+		}
+		if h.nextHandle == 0 {
+			h.nextHandle = 1
+		}
+		handle := h.nextHandle
+		h.nextHandle++
+		h.wsConns[handle] = wsConn
+		stack[0] = uint64(handle)
+	case "websocket_send":
+		handle := uint32(stack[0])
+		data := read(stack[1], stack[2])
+		timeout := time.Duration(uint32(stack[3])) * time.Millisecond
+		wsConn := h.wsConns[handle]
+		if wsConn == nil {
+			stack[0] = api.EncodeI32(-7)
+			return
+		}
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		_ = wsConn.SetWriteDeadline(time.Now().Add(timeout))
+		if err := wsConn.WriteMessage(websocket.BinaryMessage, data); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+				stack[0] = api.EncodeI32(-6)
+				return
+			}
+			stack[0] = api.EncodeI32(-5)
+			return
+		}
+		stack[0] = uint64(len(data))
+	case "websocket_recv":
+		handle := uint32(stack[0])
+		bufPtr := uint32(stack[1])
+		bufLen := uint32(stack[2])
+		timeout := time.Duration(uint32(stack[3])) * time.Millisecond
+		wsConn := h.wsConns[handle]
+		if wsConn == nil {
+			stack[0] = api.EncodeI32(-7)
+			return
+		}
+		if timeout <= 0 {
+			timeout = 10 * time.Second
+		}
+		_ = wsConn.SetReadDeadline(time.Now().Add(timeout))
+		const maxPayloadBytes = int64(2 * 1024 * 1024)
+		limit := int64(bufLen)
+		if limit <= 0 || limit > maxPayloadBytes {
+			limit = maxPayloadBytes
+		}
+		wsConn.SetReadLimit(limit)
+		_, data, err := wsConn.ReadMessage()
+		if err != nil {
+			if strings.Contains(err.Error(), "websocket: read limit exceeded") {
+				stack[0] = api.EncodeI32(-3)
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) ||
+				websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+				stack[0] = api.EncodeI32(-6)
+				return
+			}
+			stack[0] = api.EncodeI32(-5)
+			return
+		}
+		if uint32(len(data)) > bufLen {
+			stack[0] = api.EncodeI32(-3)
+			return
+		}
+		if !module.Memory().Write(bufPtr, data) {
+			stack[0] = api.EncodeI32(-1)
+			return
+		}
+		stack[0] = uint64(uint32(len(data)))
+	case "websocket_close":
+		handle := uint32(stack[0])
+		wsConn := h.wsConns[handle]
+		delete(h.wsConns, handle)
+		if wsConn == nil {
+			stack[0] = api.EncodeI32(-7)
+			return
+		}
+		_ = wsConn.Close()
 		stack[0] = 0
 	case "camera_media_open":
 		h.mediaOpened = true
@@ -480,4 +609,65 @@ func TestWasmHostHTTPEnvelopeCallback(t *testing.T) {
 	if tlsObj == nil || tlsObj["leaf_days_remaining"] != float64(0) {
 		t.Fatalf("tls = %v, want leaf_days_remaining=0", decoded["tls"])
 	}
+}
+
+func parseTestWebSocketConnectPayload(raw []byte) (string, http.Header, bool, error) {
+	payload := strings.TrimSpace(string(raw))
+	if payload == "" {
+		return "", nil, false, errors.New("empty websocket connect payload")
+	}
+	var parsed struct {
+		URL                string            `json:"url"`
+		Headers            map[string]string `json:"headers,omitempty"`
+		InsecureSkipVerify bool              `json:"insecure_skip_verify,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(payload), &parsed); err != nil {
+		return "", nil, false, err
+	}
+	wsURL := strings.TrimSpace(parsed.URL)
+	if wsURL == "" {
+		return "", nil, false, errors.New("empty websocket url")
+	}
+	if len(parsed.Headers) == 0 {
+		return wsURL, nil, parsed.InsecureSkipVerify, nil
+	}
+	headers := make(http.Header, len(parsed.Headers))
+	for k, v := range parsed.Headers {
+		if key := strings.TrimSpace(k); key != "" {
+			headers.Set(key, v)
+		}
+	}
+	if len(headers) == 0 {
+		return wsURL, nil, parsed.InsecureSkipVerify, nil
+	}
+	return wsURL, headers, parsed.InsecureSkipVerify, nil
+}
+
+func (h *wasmHost) dialTestWebSocket(
+	wsURL string,
+	headers http.Header,
+	timeout time.Duration,
+	insecureSkipVerify bool,
+) (*websocket.Conn, int32) {
+	dialer := websocket.Dialer{HandshakeTimeout: timeout}
+	if h.wsTLSConfig != nil {
+		tlsCfg := h.wsTLSConfig.Clone()
+		tlsCfg.InsecureSkipVerify = insecureSkipVerify
+		dialer.TLSClientConfig = tlsCfg
+	} else if insecureSkipVerify {
+		dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, resp, err := dialer.DialContext(ctx, wsURL, headers)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, -6
+		}
+		return nil, -5
+	}
+	return conn, 0
 }

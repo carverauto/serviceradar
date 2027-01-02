@@ -58,6 +58,7 @@ type pluginExecution struct {
 	wsConns                     map[uint32]*websocket.Conn
 	webSocketDialer             pluginWebSocketDialer
 	grpcDialer                  pluginGRPCDialer
+	resolver                    *net.Resolver
 	transientConns              int
 	artifactStreams             map[uint32]*pluginArtifactStream
 	nextHandle                  uint32
