@@ -29,6 +29,8 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   alias ServiceRadar.Edge.Projectors.K8sPublicEndpoints
   alias ServiceRadar.Edge.Projectors.MapperDevices
   alias ServiceRadar.Edge.Projectors.MapperInterfaces
+  alias ServiceRadar.Edge.Projectors.MapperL2Inventory
+  alias ServiceRadar.Edge.Projectors.MapperRoutingSnapshot
   alias ServiceRadar.Edge.Projectors.MapperTopology
   alias ServiceRadar.Edge.Projectors.NetprobeDiscovery
   alias ServiceRadar.Edge.Projectors.OtlpRelay
@@ -41,6 +43,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   alias ServiceRadar.Edge.Projectors.WasmPluginResult
   alias ServiceRadar.Edge.Projectors.WorkloadIdentity
   alias ServiceRadar.Edge.RecoveryProjectionCost
+  alias Serviceradar.Edge.V1.AddonRecordV1
 
   @type ref :: {String.t(), pos_integer()}
   @type projection_mode :: :current_state_only | :mixed | :time_series_only
@@ -156,7 +159,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
       # One add-on record per edge record. The write bound is the edge record ceiling
       # (512 KiB), above the largest record: a 256 KiB payload plus the add-on's identity.
       ref: {"serviceradar.addon.record", 1},
-      payload: Serviceradar.Edge.V1.AddonRecordV1,
+      payload: AddonRecordV1,
       projection_revision: 1,
       authority: :standing_grant,
       projector: AddonRecord,
@@ -202,6 +205,26 @@ defmodule ServiceRadar.Edge.ContractCatalog do
       projector: MapperTopology,
       max_projected_rows: 10_000,
       write_bytes_per_row: 8_192,
+      package_id: "serviceradar.agent.mapper"
+    },
+    %{
+      ref: {"serviceradar.mapper.l2_inventory.snapshot", 1},
+      payload: AddonRecordV1,
+      projection_revision: 1,
+      authority: :standing_grant,
+      projector: MapperL2Inventory,
+      max_projected_rows: 1,
+      write_bytes_per_row: 524_288,
+      package_id: "serviceradar.agent.mapper"
+    },
+    %{
+      ref: {"serviceradar.mapper.routing.snapshot", 1},
+      payload: AddonRecordV1,
+      projection_revision: 1,
+      authority: :standing_grant,
+      projector: MapperRoutingSnapshot,
+      max_projected_rows: 1,
+      write_bytes_per_row: 524_288,
       package_id: "serviceradar.agent.mapper"
     },
     %{
@@ -286,6 +309,8 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     {"serviceradar.mapper.devices.batch", 1} => :current_state_only,
     {"serviceradar.mapper.interfaces.batch", 1} => :current_state_only,
     {"serviceradar.mapper.topology.batch", 1} => :current_state_only,
+    {"serviceradar.mapper.l2_inventory.snapshot", 1} => :current_state_only,
+    {"serviceradar.mapper.routing.snapshot", 1} => :current_state_only,
     {"serviceradar.netprobe.discovery.batch", 1} => :current_state_only,
     {"serviceradar.sync.page.batch", 1} => :current_state_only,
     {"serviceradar.workload_identity.snapshot", 1} => :current_state_only,

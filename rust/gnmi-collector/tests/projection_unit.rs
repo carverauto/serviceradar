@@ -500,6 +500,20 @@ fn canonical_route_and_batch_builder_preserve_counter_precision_and_rollback() {
     assert!(short.is_empty());
 }
 
+fn make_path(origin: &str, elems: &[(&str, &[(&str, &str)])]) -> GnmiPath {
+    GnmiPath {
+        origin: origin.into(),
+        elem: elems
+            .iter()
+            .map(|(n, ks)| PathElem {
+                name: (*n).into(),
+                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings() {
     use serviceradar_gnmi_collector::{
@@ -552,18 +566,6 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
             .iter()
             .any(|s| s.mode == SubscriptionMode::OnChange as i32 && s.sample_interval == 0)
     );
-
-    let make_path = |origin: &str, elems: &[(&str, &[(&str, &str)])]| GnmiPath {
-        origin: origin.into(),
-        elem: elems
-            .iter()
-            .map(|(n, ks)| PathElem {
-                name: (*n).into(),
-                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
-            })
-            .collect(),
-        ..Default::default()
-    };
 
     #[allow(deprecated)]
     let notif_frame = frame(Body::Update(Notification {
@@ -734,6 +736,11 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     assert_eq!(temp.points[0].value, 42.5);
 
     // Verify self-telemetry encoding
+    let single_attr = |pair| {
+        let mut attrs = [("", ""); serviceradar_gnmi_collector::projection::MAX_POINT_ATTRS];
+        attrs[0] = pair;
+        attrs
+    };
     let mut self_mask = [false; MetricId::COUNT];
     self_mask[MetricId::CollectorActiveSessions.index()] = true;
     self_mask[MetricId::CollectorPubackLatencyNs.index()] = true;
@@ -745,7 +752,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorActiveSessions,
                 value: SampleValue::Uint64(5),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("worker", "core-0")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -757,7 +764,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorPubackLatencyNs,
                 value: SampleValue::Uint64(150_000),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("worker", "core-0")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -784,7 +791,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::TransceiverPreFecBer,
                 value: SampleValue::Double(1e-70),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("component", "Ethernet1/1"), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("component", "Ethernet1/1")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -1544,4 +1551,277 @@ fn desired_target_accepts_standalone_override_and_keyed_slash_interfaces() {
 
     assert_eq!(keyed_iface.sample_interval_ns, 5_000_000_000);
     assert!(compiled.has_on_change);
+}
+
+#[test]
+fn routing_preset_keeps_all_bgp_prefix_dimensions() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, MetricId, ProfilePreset, projection::visit_compiled,
+    };
+
+    let profile =
+        CompiledProfile::from_preset(ProfilePreset::RoutingControlPlane, Duration::from_secs(5))
+            .unwrap();
+    let path = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "BGP"), ("name", "blue")]),
+            ("bgp", &[]),
+            ("neighbors", &[]),
+            ("neighbor", &[("neighbor-address", "192.0.2.15")]),
+            ("afi-safis", &[]),
+            ("afi-safi", &[("afi-safi-name", "IPV4_UNICAST")]),
+            ("state", &[]),
+            ("prefixes", &[]),
+            ("received", &[]),
+        ],
+    );
+    let bytes = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![Update {
+            path: Some(path),
+            val: Some(TypedValue {
+                value: Some(Value::UintVal(73)),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut seen = 0;
+    visit_compiled(
+        &bytes,
+        &profile,
+        &mut |sample| {
+            assert_eq!(sample.metric, MetricId::RoutingBgpPrefixesReceived);
+            for pair in [
+                ("network_instance", "default"),
+                ("protocol_identifier", "BGP"),
+                ("protocol_name", "blue"),
+                ("neighbor", "192.0.2.15"),
+                ("afi_safi", "IPV4_UNICAST"),
+            ] {
+                assert!(sample.attrs().contains(&pair));
+            }
+            seen += 1;
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(seen, 1);
+}
+
+#[test]
+fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, MetricId, OnChangeEventKind, ProfilePreset, projection::visit_compiled,
+    };
+
+    let profile =
+        CompiledProfile::from_preset(ProfilePreset::RoutingControlPlane, Duration::from_secs(5))
+            .unwrap();
+
+    let isis_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "ISIS"), ("name", "core")]),
+            ("isis", &[]),
+            ("interfaces", &[]),
+            ("interface", &[("interface-id", "Ethernet1/1")]),
+            ("levels", &[]),
+            ("level", &[("level-number", "2")]),
+            ("adjacencies", &[]),
+            ("adjacency", &[("system-id", "1920.0200.0002")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let ospf_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "OSPF"), ("name", "1")]),
+            ("ospfv2", &[]),
+            ("areas", &[]),
+            ("area", &[("identifier", "0.0.0.1")]),
+            ("interfaces", &[]),
+            ("interface", &[("id", "Ethernet1/2")]),
+            ("neighbors", &[]),
+            ("neighbor", &[("router-id", "198.51.100.2")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let ospfv3_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "OSPF3"), ("name", "1")]),
+            ("ospfv3", &[]),
+            ("areas", &[]),
+            ("area", &[("identifier", "0.0.0.0")]),
+            ("interfaces", &[]),
+            ("interface", &[("id", "Ethernet1/3")]),
+            ("neighbors", &[]),
+            ("neighbor", &[("router-id", "198.51.100.3")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let bgp_prefixes_rx = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "BGP"), ("name", "64500")]),
+            ("bgp", &[]),
+            ("neighbors", &[]),
+            ("neighbor", &[("neighbor-address", "198.51.100.2")]),
+            ("afi-safis", &[]),
+            ("afi-safi", &[("afi-safi-name", "IPV4_UNICAST")]),
+            ("state", &[]),
+            ("prefixes", &[]),
+            ("received", &[]),
+        ],
+    );
+    let bgp_updates_rx = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "BGP"), ("name", "64500")]),
+            ("bgp", &[]),
+            ("neighbors", &[]),
+            ("neighbor", &[("neighbor-address", "198.51.100.2")]),
+            ("state", &[]),
+            ("messages", &[]),
+            ("received", &[]),
+            ("UPDATE", &[]),
+        ],
+    );
+
+    let bytes = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![
+            Update {
+                path: Some(isis_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("UP".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(ospf_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("FULL".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(ospfv3_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("FULL".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(bgp_prefixes_rx),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(420)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(bgp_updates_rx),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(85)),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+
+    let mut samples = Vec::new();
+    let mut events = Vec::new();
+    visit_compiled(
+        &bytes,
+        &profile,
+        &mut |sample| {
+            samples.push((
+                sample.metric,
+                sample
+                    .attrs()
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+            Ok(())
+        },
+        &mut |ev| {
+            events.push((
+                ev.kind,
+                ev.attrs()
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].0, OnChangeEventKind::IsisAdjacencyState);
+    assert_eq!(events[0].1.len(), 6);
+    assert!(
+        events[0]
+            .1
+            .contains(&("system_id".into(), "1920.0200.0002".into()))
+    );
+    assert_eq!(events[1].0, OnChangeEventKind::OspfNeighborState);
+    assert_eq!(events[1].1.len(), 6);
+    assert!(
+        events[1]
+            .1
+            .contains(&("router_id".into(), "198.51.100.2".into()))
+    );
+    assert_eq!(events[2].0, OnChangeEventKind::Ospfv3NeighborState);
+    assert_eq!(events[2].1.len(), 6);
+    assert!(
+        events[2]
+            .1
+            .contains(&("router_id".into(), "198.51.100.3".into()))
+    );
+
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0].0, MetricId::RoutingBgpPrefixesReceived);
+    assert!(
+        samples[0]
+            .1
+            .contains(&("neighbor".into(), "198.51.100.2".into()))
+    );
+    assert!(
+        samples[0]
+            .1
+            .contains(&("afi_safi".into(), "IPV4_UNICAST".into()))
+    );
+    assert_eq!(samples[1].0, MetricId::RoutingBgpUpdatesReceived);
+    assert!(
+        samples[1]
+            .1
+            .contains(&("neighbor".into(), "198.51.100.2".into()))
+    );
 }

@@ -23,10 +23,11 @@ the client CA, server certificate and server key through
 `GNMI_DIALOUT_CA_FILE`, `GNMI_DIALOUT_CERT_FILE` and `GNMI_DIALOUT_KEY_FILE`.
 The mTLS grpctunnel listener requires local ownership of the target block.
 
-The client checks Capabilities before opening STREAM subscriptions.
-[Profiles](src/config.rs) cover interface counters and MTU, AI Fabric
-RoCEv2 QoS and optics DOM. ON_CHANGE mappings include BGP state and WJH
-hardware drops. Each event is one OCSF v1.7.0 OTLP `KeyValueList` protobuf
+The client checks Capabilities before opening STREAM subscriptions for the
+[configured profile](src/config.rs).
+See [Preset profiles and telemetry families](../../docs/docs/gnmi.md#preset-profiles-and-telemetry-families)
+for routing and device metrics and [OCSF events](../../docs/docs/gnmi.md#ocsf-v170-events)
+for ON_CHANGE mappings. Each event is one OCSF v1.7.0 OTLP `KeyValueList` protobuf
 on `events.ocsf.gnmi.v1`. Device metrics and
 collector self-telemetry use binary MetricBatch messages. The shared
 [JetStream publisher](../jetstream-push/src/lib.rs) tracks outstanding

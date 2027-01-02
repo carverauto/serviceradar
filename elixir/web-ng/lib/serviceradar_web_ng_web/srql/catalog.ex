@@ -1346,6 +1346,192 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       downsample: false
     },
     %{
+      id: "bgp_peers",
+      label: "BGP Peers",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "peer_ip",
+      filter_fields: [
+        "device_uid",
+        "vrf",
+        "peer_ip",
+        "local_ip",
+        "local_asn",
+        "remote_asn",
+        "state",
+        "source",
+        "prefixes_received"
+      ],
+      numeric_fields: ["local_asn", "remote_asn", "prefixes_received", "uptime_seconds"],
+      exact_fields: ["device_uid", "vrf", "state", "source"],
+      known_values: %{
+        "source" => ["bmp", "gnmi", "snmp"],
+        "state" => ["established", "idle", "connect", "active", "opensent", "openconfirm"]
+      },
+      downsample: false
+    },
+    %{
+      id: "igp_adjacencies",
+      label: "IGP Adjacencies",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "protocol",
+      filter_fields: [
+        "device_uid",
+        "protocol",
+        "level_or_area",
+        "interface_name",
+        "neighbor_id",
+        "neighbor_ip",
+        "state",
+        "source"
+      ],
+      numeric_fields: ["uptime_seconds", "metric"],
+      exact_fields: ["device_uid", "protocol", "state", "source"],
+      known_values: %{
+        "protocol" => ["isis", "ospf", "ospfv3"],
+        "source" => ["gnmi", "snmp"]
+      },
+      downsample: false
+    },
+    %{
+      id: "bfd_sessions",
+      label: "BFD Sessions",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "flaps_1h",
+      default_sort_dir: "desc",
+      default_filter_field: "remote_ip",
+      filter_fields: [
+        "device_uid",
+        "vrf",
+        "local_ip",
+        "remote_ip",
+        "interface_name",
+        "state",
+        "flaps_1h",
+        "flaps_24h",
+        "is_flapping",
+        "source"
+      ],
+      numeric_fields: ["flaps_1h", "flaps_24h", "min_tx_ms", "min_rx_ms"],
+      exact_fields: ["device_uid", "state", "is_flapping", "source"],
+      known_values: %{
+        "state" => ["up", "down", "init", "admindown", "failing"],
+        "is_flapping" => ["true", "false"]
+      },
+      downsample: false
+    },
+    %{
+      id: "l2vpn_services",
+      label: "L2VPN & VRF Services",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "service_type",
+      filter_fields: [
+        "device_uid",
+        "service_type",
+        "service_name",
+        "vrf_rd",
+        "oper_state",
+        "pe_count",
+        "mac_fdb_count",
+        "mac_fdb_limit",
+        "mac_fdb_utilization_pct"
+      ],
+      numeric_fields: ["pe_count", "mac_fdb_count", "mac_fdb_limit", "mac_fdb_utilization_pct"],
+      exact_fields: ["device_uid", "service_type", "oper_state"],
+      known_values: %{"service_type" => ["vpls", "vpws", "spbm", "vrf"]},
+      downsample: false
+    },
+    %{
+      id: "vlans",
+      label: "VLAN Inventory",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "vlan_id",
+      default_sort_dir: "asc",
+      default_filter_field: "vlan_id",
+      filter_fields: ["device_uid", "vlan_id", "name", "status", "unique_mac_count"],
+      numeric_fields: ["vlan_id", "unique_mac_count"],
+      exact_fields: ["device_uid", "status"],
+      downsample: false
+    },
+    %{
+      id: "stp_ports",
+      label: "STP Ports",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "if_name",
+      default_sort_dir: "asc",
+      default_filter_field: "device_uid",
+      filter_fields: [
+        "device_uid",
+        "instance_id",
+        "if_name",
+        "port_role",
+        "port_state",
+        "path_cost",
+        "is_root_bridge"
+      ],
+      numeric_fields: ["instance_id", "path_cost", "priority"],
+      exact_fields: ["device_uid", "port_role", "port_state", "is_root_bridge"],
+      downsample: false
+    },
+    %{
+      id: "arp_entries",
+      label: "ARP/NDP Entries",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "ip_address",
+      default_sort_dir: "asc",
+      default_filter_field: "ip_address",
+      filter_fields: [
+        "device_uid",
+        "vrf",
+        "ip_address",
+        "ip_version",
+        "mac_address",
+        "if_name",
+        "vlan_id"
+      ],
+      numeric_fields: ["ip_version", "vlan_id"],
+      exact_fields: ["device_uid", "vrf", "ip_address", "mac_address"],
+      downsample: false
+    },
+    %{
+      id: "fdb_entries",
+      label: "FDB MAC Table",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "mac_address",
+      filter_fields: ["device_uid", "vlan_id", "mac_address", "if_name", "entry_status"],
+      numeric_fields: ["vlan_id", "if_index", "bridge_port"],
+      exact_fields: ["device_uid", "mac_address", "if_name"],
+      downsample: false
+    },
+    %{
+      id: "subnets",
+      label: "Observed Subnets",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "device_uid",
+      default_sort_dir: "asc",
+      default_filter_field: "ipv4_prefix",
+      filter_fields: ["device_uid", "if_name", "ipv4_prefix", "ipv6_prefix", "vlan", "vrf"],
+      numeric_fields: ["vlan"],
+      exact_fields: ["device_uid", "vrf"],
+      downsample: false
+    },
+    %{
       id: "horizon_outages",
       label: "Horizon Outages",
       route: "/observability/horizon",
@@ -3912,7 +4098,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "bmp_peer_session" => "bmp_peer_sessions",
     "bgp_peer_sessions" => "bmp_peer_sessions",
     "bgp_peer_session" => "bmp_peer_sessions",
-    "bgp_peers" => "bmp_peer_sessions",
     "bmp_peers" => "bmp_peer_sessions",
     "agent" => "agents",
     "ocsf_agents" => "agents",

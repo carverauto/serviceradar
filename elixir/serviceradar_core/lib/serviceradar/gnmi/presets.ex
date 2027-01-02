@@ -9,7 +9,13 @@ defmodule ServiceRadar.Gnmi.Presets do
   - `:custom` - Empty template for operator-authored subscriptions and mappings
   """
 
-  @preset_atoms [:standard_interface, :spectrum_x_roce, :arista_sonic_optics, :custom]
+  @preset_atoms [
+    :standard_interface,
+    :spectrum_x_roce,
+    :arista_sonic_optics,
+    :routing_control_plane,
+    :custom
+  ]
 
   @doc "Supported preset atom identifiers."
   @spec presets() :: [atom()]
@@ -63,6 +69,12 @@ defmodule ServiceRadar.Gnmi.Presets do
               bgp_mappings()
         }
 
+      :routing_control_plane ->
+        %{
+          subscriptions: routing_control_plane_subscriptions(sample_ns, heartbeat_ns),
+          metric_mappings: routing_control_plane_mappings()
+        }
+
       :custom ->
         %{subscriptions: [], metric_mappings: []}
     end
@@ -72,6 +84,7 @@ defmodule ServiceRadar.Gnmi.Presets do
   defp normalize_preset("standard_interface"), do: :standard_interface
   defp normalize_preset("spectrum_x_roce"), do: :spectrum_x_roce
   defp normalize_preset("arista_sonic_optics"), do: :arista_sonic_optics
+  defp normalize_preset("routing_control_plane"), do: :routing_control_plane
   defp normalize_preset("custom"), do: :custom
   defp normalize_preset(_), do: :custom
 
@@ -243,6 +256,119 @@ defmodule ServiceRadar.Gnmi.Presets do
       event_mapping(
         "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state",
         "bgp_session_state"
+      )
+    ]
+  end
+
+  defp routing_control_plane_subscriptions(sample_ns, heartbeat_ns) do
+    [
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/received",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/sent",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/adjacency-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      }
+    ]
+  end
+
+  defp routing_control_plane_mappings do
+    [
+      gauge_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/received",
+        "gnmi.routing.bgp.prefixes_received",
+        "1"
+      ),
+      gauge_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/sent",
+        "gnmi.routing.bgp.prefixes_sent",
+        "1"
+      ),
+      counter_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
+        "gnmi.routing.bgp.updates_received",
+        "1"
+      ),
+      counter_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
+        "gnmi.routing.bgp.updates_sent",
+        "1"
+      ),
+      event_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
+        "bgp_session_state"
+      ),
+      event_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/adjacency-state",
+        "isis_adjacency_state"
+      ),
+      event_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "ospf_neighbor_state"
+      ),
+      event_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "ospfv3_neighbor_state"
+      ),
+      event_mapping(
+        "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
+        "bfd_session_state"
       )
     ]
   end

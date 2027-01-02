@@ -404,12 +404,16 @@ func (p *PushLoop) forwardStatusAddonTelemetry(svc Service, status *proto.Status
 // status push. Services whose payload is durable data (endpoint inventory,
 // bumblebee, k8s public endpoints, and the sweep summary metric sample) are
 // carried on the edge-record path instead and add no status.
+type mapperStatusAcks struct {
+	runReports []RunReportAck
+}
+
 func (p *PushLoop) collectAllStatuses(ctx context.Context) []*proto.GatewayServiceStatus {
 	statuses, _ := p.collectAllStatusesWithMapperAcks(ctx)
 	return statuses
 }
 
-func (p *PushLoop) collectAllStatusesWithMapperAcks(ctx context.Context) ([]*proto.GatewayServiceStatus, []RunReportAck) {
+func (p *PushLoop) collectAllStatusesWithMapperAcks(ctx context.Context) ([]*proto.GatewayServiceStatus, mapperStatusAcks) {
 	var statuses []*proto.GatewayServiceStatus
 
 	p.server.mu.RLock()
@@ -446,12 +450,14 @@ func (p *PushLoop) collectAllStatusesWithMapperAcks(ctx context.Context) ([]*pro
 		p.logger.Warn().Err(err).Msg("Failed to get SNMP status")
 	}
 
-	mapperStatuses, acks := p.collectMapperRunReportStatuses(mapperSvc, cfg)
+	mapperStatuses, runAcks := p.collectMapperRunReportStatuses(mapperSvc, cfg)
 	if len(mapperStatuses) > 0 {
 		statuses = append(statuses, mapperStatuses...)
 	}
 
-	return statuses, acks
+	return statuses, mapperStatusAcks{
+		runReports: runAcks,
+	}
 }
 
 func (p *PushLoop) collectMapperRunReportStatuses(
@@ -512,8 +518,8 @@ func (p *PushLoop) collectMapperRunReportStatuses(
 	return statuses, acks
 }
 
-func (p *PushLoop) ackMapperRunReports(acks []RunReportAck) {
-	if len(acks) == 0 || p == nil || p.server == nil {
+func (p *PushLoop) ackMapperStatusAcks(acks mapperStatusAcks) {
+	if p == nil || p.server == nil {
 		return
 	}
 
@@ -521,8 +527,11 @@ func (p *PushLoop) ackMapperRunReports(acks []RunReportAck) {
 	mapperSvc := p.server.mapperService
 	p.server.mu.RUnlock()
 
-	if mapperSvc != nil {
-		mapperSvc.AckRunReports(acks)
+	if mapperSvc == nil {
+		return
+	}
+	if len(acks.runReports) > 0 {
+		mapperSvc.AckRunReports(acks.runReports)
 	}
 }
 

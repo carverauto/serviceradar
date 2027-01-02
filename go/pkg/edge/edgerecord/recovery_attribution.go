@@ -127,6 +127,10 @@ func standingAttributionValidator(contract string) func(*edgev1.EdgeRecordV1) er
 		return ValidateMapperInterfaceRecord
 	case MapperTopologyContractID:
 		return ValidateMapperTopologyRecord
+	case MapperL2InventoryContractID:
+		return ValidateMapperL2InventoryRecord
+	case MapperRoutingSnapshotContractID:
+		return ValidateMapperRoutingSnapshotRecord
 	case NetprobeDiscoveryContractID:
 		return ValidateNetprobeDiscoveryRecord
 	case SyncPageContractID:

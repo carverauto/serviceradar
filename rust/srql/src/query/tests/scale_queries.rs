@@ -102,7 +102,7 @@ fn devices_support_availability_changed_at_last_seen_name_and_missing_vendor() {
 
 #[test]
 fn bmp_peer_sessions_support_filters_sorts_and_grouping() {
-    for alias in ["bmp_peer_sessions", "bgp_peers"] {
+    for alias in ["bmp_peer_sessions", "bgp_peer_sessions"] {
         let res = translate_pg(&format!(
             "in:{alias} confidence:live state:down router_ip:192.0.2.1 peer_ip:203.0.113.1 peer_asn:64512 device_uid:sr:dev-1 unknown_or_down_since:>=2026-01-10T00:00:00Z last_transition_at:last_24h sort:last_transition_at:desc"
         ));

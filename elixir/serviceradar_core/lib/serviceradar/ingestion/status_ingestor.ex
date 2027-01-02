@@ -223,6 +223,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
       }
     )
 
+    # A mis-bucketed metric is dropped at the source, not republished. It is not
+    # a transport failure, so ack it (:ok) rather than logging a publish error.
     :ok
   end
 
@@ -247,8 +249,6 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
         )
       end
     else
-      # A mis-bucketed metric is dropped at the source, not republished. It is not
-      # a transport failure, so ack it (:ok) rather than logging a publish error.
       {:drop, :misbucketed_metric} ->
         :ok
 

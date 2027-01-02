@@ -22,6 +22,7 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.NATS.JetstreamConsumer
   alias ServiceRadar.Repo
+  alias ServiceRadar.Routing.SnapshotIngestor
 
   require Ash.Query
   require Logger
@@ -240,12 +241,124 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   @spec project_payload(binary(), keyword()) ::
           {:ok, :updated | :stale | :not_found} | :ignored | {:error, :transient}
   def project_payload(body, opts \\ []) when is_binary(body) do
-    with {:ok, event} <- decode_event(body),
-         {:ok, parsed} <- parse_lifecycle_event(event) do
-      apply_transition(parsed, opts)
+    case decode_event(body) do
+      {:ok, event} ->
+        case parse_lifecycle_event(event) do
+          {:ok, parsed} ->
+            apply_transition(parsed, opts)
+
+          :ignored ->
+            case parse_routing_event(event) do
+              {:ok, routing_event} -> apply_routing_event(routing_event, opts)
+              :ignored -> :ignored
+            end
+        end
+
+      {:error, _reason} ->
+        :ignored
+    end
+  end
+
+  @doc """
+  Parses an already-decoded OCSF `4001` gNMI routing state-transition event
+  into a normalized payload for `ServiceRadar.Routing.SnapshotIngestor.ingest_gnmi_event/2`.
+  """
+  @spec parse_routing_event(map()) :: {:ok, map()} | :ignored
+  def parse_routing_event(%{"class_uid" => 4001} = event) do
+    with {:ok, event_kind, inferred_protocol} <- classify_routing_event_kind(event),
+         device_uid when is_binary(device_uid) and device_uid != "" <-
+           nested_string(event, ["device", "uid"]),
+         state_val when is_binary(state_val) and state_val != "" <-
+           nested_string(event, ["unmapped", "state"]),
+         {:ok, event_time} <- parse_event_time(event["time"]) do
+      attrs =
+        case get_in(event, ["unmapped", "attributes"]) do
+          %{} = map -> map
+          _ -> %{}
+        end
+
+      base = %{
+        event_kind: event_kind,
+        device_uid: device_uid,
+        observed_at: event_time,
+        state: state_val,
+        vrf: attrs["network_instance"] || attrs["vrf"] || "default",
+        peer_ip: attrs["neighbor"] || attrs["neighbor-address"] || attrs["peer_ip"],
+        local_ip: attrs["local_address"] || attrs["local_ip"],
+        remote_asn: attrs["peer_as"] || attrs["remote_asn"],
+        interface_name: attrs["interface"] || attrs["interface_id"] || attrs["id"] || "",
+        level_or_area:
+          attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
+        neighbor_id:
+          attrs["neighbor_id"] || attrs["system_id"] || attrs["router_id"] || attrs["neighbor"] ||
+            "",
+        neighbor_ip: attrs["neighbor"] || attrs["neighbor_ip"],
+        local_disc: parse_opt_int(attrs["local_discriminator"] || attrs["local-discriminator"]),
+        remote_disc:
+          parse_opt_int(attrs["remote_discriminator"] || attrs["remote-discriminator"]),
+        remote_ip:
+          attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
+      }
+
+      protocol = attrs["protocol"] || inferred_protocol
+      {:ok, if(protocol, do: Map.put(base, :protocol, protocol), else: base)}
     else
-      :ignored -> :ignored
-      {:error, _reason} -> :ignored
+      _ -> :ignored
+    end
+  end
+
+  def parse_routing_event(_), do: :ignored
+
+  defp classify_routing_event_kind(%{"message" => msg}) when is_binary(msg) do
+    cond do
+      String.starts_with?(msg, "gNMI BGP session-state transition on ") ->
+        {:ok, "bgp_session_state", nil}
+
+      String.starts_with?(msg, "gNMI IS-IS adjacency-state transition on ") ->
+        {:ok, "isis_adjacency_state", "isis"}
+
+      String.starts_with?(msg, "gNMI OSPFv3 neighbor-state transition on ") ->
+        {:ok, "ospf_neighbor_state", "ospfv3"}
+
+      String.starts_with?(msg, "gNMI OSPF neighbor-state transition on ") ->
+        {:ok, "ospf_neighbor_state", "ospf"}
+
+      String.starts_with?(msg, "gNMI BFD session-state transition on ") ->
+        {:ok, "bfd_session_state", nil}
+
+      true ->
+        :ignored
+    end
+  end
+
+  defp classify_routing_event_kind(_), do: :ignored
+
+  defp parse_opt_int(val) when is_integer(val) and val > 0, do: val
+
+  defp parse_opt_int(val) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp parse_opt_int(_), do: nil
+
+  defp apply_routing_event(routing_event, opts) do
+    ingest_fun = Keyword.get(opts, :ingest_routing, &default_ingest_routing/2)
+
+    case ingest_fun.(routing_event, opts) do
+      :ok -> {:ok, :updated}
+      {:ok, _} -> {:ok, :updated}
+      {:error, _reason} -> {:error, :transient}
+    end
+  end
+
+  defp default_ingest_routing(routing_event, opts) do
+    if Keyword.has_key?(opts, :repo) or Process.whereis(Repo) do
+      SnapshotIngestor.ingest_gnmi_event(routing_event, opts)
+    else
+      {:error, :repo_unavailable}
     end
   end
 

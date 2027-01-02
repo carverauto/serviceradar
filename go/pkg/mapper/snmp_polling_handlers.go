@@ -73,6 +73,10 @@ func (e *DiscoveryEngine) handleTopologyDiscoverySNMP(
 	// This captures neighbors that do not expose LLDP/CDP (e.g. some AP/uplink edges).
 	l2Links, l2Err := e.querySNMPL2Neighbors(client, targetIP, job)
 	e.publishTopologyEvidence(job, targetIP, lldpLinks, lldpErr, cdpLinks, cdpErr, l2Links, l2Err)
+	// Publish bounded L2 switching inventory and control-plane routing snapshots
+	// when the configured Publisher implements the optional extension interfaces.
+	e.collectAndPublishL2Snapshot(job, client, targetIP)
+	e.collectAndPublishRoutingSnapshot(job, client, targetIP)
 }
 
 func (e *DiscoveryEngine) publishTopologyEvidence(

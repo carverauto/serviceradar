@@ -152,7 +152,14 @@ defmodule ServiceRadar.Gnmi.GnmiDeviceOverride do
     attribute :preset, :atom do
       allow_nil? true
       public? true
-      constraints one_of: [:standard_interface, :spectrum_x_roce, :arista_sonic_optics, :custom]
+
+      constraints one_of: [
+                    :standard_interface,
+                    :spectrum_x_roce,
+                    :arista_sonic_optics,
+                    :routing_control_plane,
+                    :custom
+                  ]
     end
 
     attribute :pool_id, :string do

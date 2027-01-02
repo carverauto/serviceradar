@@ -887,6 +887,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       socket.assigns.device_uid,
       srql_module
     )
+    |> DeviceTabRuntime.load_routing_and_l2_for_tab(active_tab, socket.assigns.device_uid)
     |> maybe_begin_interface_metrics_refresh(active_tab, socket.assigns.device_uid, srql_module)
     |> DeviceTabRuntime.maybe_load_mtr_for_active_tab(active_tab)
     |> DeviceTabRuntime.maybe_reload_logs_for_active_tab(
@@ -1772,6 +1773,49 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
      |> assign(:active_tab, tab)
      |> assign(:srql, srql)
      |> push_patch(to: path, replace: true)}
+  end
+
+  def handle_event("switch_l2_subtab", %{"subtab" => subtab}, socket) when subtab in ~w(vlans stp arp fdb neighbours) do
+    if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
+      socket =
+        socket
+        |> assign(:l2_subtab, subtab)
+        |> DeviceTabRuntime.load_l2_data(socket.assigns.device_uid, subtab: subtab)
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("paginate_l2", %{"subtab" => subtab, "page" => page}, socket)
+      when subtab in ~w(vlans stp arp fdb neighbours) do
+    if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
+      socket =
+        DeviceTabRuntime.load_l2_data(socket, socket.assigns.device_uid,
+          subtab: subtab,
+          page: page
+        )
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("paginate_routing", %{"section" => section, "page" => page}, socket)
+      when section in ~w(bgp igp bfd l2vpn) do
+    if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
+      socket =
+        DeviceTabRuntime.load_routing_data(socket, socket.assigns.device_uid,
+          section: section,
+          page: page
+        )
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
   end
 
   def handle_event("set_interface_metrics_time_range", %{"range" => range}, socket)

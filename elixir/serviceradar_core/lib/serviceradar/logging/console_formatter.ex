@@ -67,7 +67,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     batcher batches binding_id block_key body_partition bytes caller caller_pid cancelled_jobs
     camera_source_id candidate_assignment_ids cap_dropped cause certificate_partition_id check check_id
     checker_id chunk chunk_hours chunks cluster_id cn cnpg_export_enabled collection_id column
-    command_id command_type compress_after_hours config_version configured_days constraint
+    command_id command_type complete completed_tables compress_after_hours config_version configured_days constraint
     consumer consumer_name contract_id controller_id controller_index count count_per_minute
     credential_secret_id cutoff cve_id database_bytes dataset deleted delivery_count delivery_id
     demoted_manifest_rows desktop_session_id dest device_count device_id device_ids device_uid
@@ -76,7 +76,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     episode_uid error error_class error_count errors event_id event_kind event_type exception
     execution_id expected_agent_id
     expected_command_type expected_gateway_node expired_inflight expired_sequences failed
-    failed_cameras failed_occurrences failed_since failure_arity failure_code failure_kind failure_module
+    failed_cameras failed_occurrences failed_since failed_tables failure_arity failure_code failure_kind failure_module
     failures filter_subject frame_type gateway_id grant_id handler handler_id hazards health_condition
     healthy held host id identity_component_id identity_component_type identity_partition_id
     if_index integration_source_id interface_uid interval invocation_id ip job_id job_key
@@ -103,7 +103,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     starvation_threshold_minutes state stats status step step_number
     storage_id stream stream_sequence subject subject_partition success sweep_group_execution_id
     sweep_group_id sweep_group_name table tables target_count target_id target_key threshold
-    threshold_per_minute timeout_ms token_type topic total_spans transition_class trigger_mode
+    threshold_per_minute timeout_ms token_type topic total_spans transition_class trigger_mode truncated
     type unexported_chunks update_kind updated_count upto url usage_pct user_id version view
     viewer_id volume_bytes window_minutes worker
   )a

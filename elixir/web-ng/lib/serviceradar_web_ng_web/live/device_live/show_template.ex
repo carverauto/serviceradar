@@ -49,6 +49,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
@@ -233,6 +234,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             has_hardware_health={@has_hardware_health}
             has_hardware_inventory={@has_hardware_inventory}
             power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
+            can_view_l2={RBAC.can?(@current_scope, "devices.view")}
+            can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
           />
 
           <div :if={@active_tab == "details"}>
@@ -527,6 +530,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               gnmi_probe_error={@gnmi_probe_error}
               snmp_polling_source={@snmp_polling_source}
               interface_metrics_busy={@interface_metrics_busy}
+              lag_members_by_interface={Map.get(assigns, :lag_members_by_interface, %{})}
+            />
+          </div>
+
+          <div :if={@active_tab == "l2" and RBAC.can?(@current_scope, "devices.view")}>
+            <RoutingL2Components.l2_switching_panel
+              subtab={Map.get(assigns, :l2_subtab, "vlans")}
+              vlans={@streams.device_l2_vlans}
+              stp_ports={@streams.device_l2_stp_ports}
+              arp_entries={@streams.device_l2_arp_entries}
+              fdb_entries={@streams.device_l2_fdb_entries}
+              neighbours={@streams.device_l2_neighbours}
+              pages={Map.get(assigns, :l2_pages, %{})}
+              has_next={Map.get(assigns, :l2_has_next, %{})}
+              row_counts={Map.get(assigns, :l2_row_counts, %{})}
+              errors={Map.get(assigns, :l2_errors, %{})}
+            />
+          </div>
+
+          <div :if={
+            @active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")
+          }>
+            <RoutingL2Components.device_routing_panel
+              bgp_peers={@streams.device_routing_bgp}
+              igp_adjacencies={@streams.device_routing_igp}
+              bfd_sessions={@streams.device_routing_bfd}
+              l2vpn_services={@streams.device_routing_l2vpn}
+              pages={Map.get(assigns, :routing_pages, %{})}
+              has_next={Map.get(assigns, :routing_has_next, %{})}
+              row_counts={Map.get(assigns, :routing_row_counts, %{})}
+              errors={Map.get(assigns, :routing_errors, %{})}
             />
           </div>
 

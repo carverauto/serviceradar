@@ -138,7 +138,11 @@ in:logs service_name:"serviceradar-trapd" time:last_24h sort:timestamp:desc limi
 in:flows time:last_1h stats:sum(bytes_total) as bytes by src_endpoint_ip sort:bytes:desc limit:10
 ```
 
-Also verify `in:interfaces latest:true` for expected switch/router interface counts and `in:bmp_peer_sessions` if you migrated BGP peering visibility. Once alerts trigger accurately across at least one full maintenance and on-call cycle, disable LibreNMS polling and keep the old UI read-only until your RRD lookback period expires.
+Check `in:interfaces latest:true` for expected switch and router interface counts.
+If you migrated BGP monitoring, verify [unified peers](./bgp-routing.md#routing-control-plane)
+with `in:bgp_peers`. For BMP-specific session checks, use `in:bmp_peer_sessions`.
+
+Once alerts trigger accurately across at least one full maintenance and on-call cycle, disable LibreNMS polling and keep the old UI read-only until your RRD lookback period expires.
 
 ## Next steps
 

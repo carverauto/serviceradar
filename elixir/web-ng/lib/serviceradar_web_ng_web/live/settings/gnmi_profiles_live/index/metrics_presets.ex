@@ -77,6 +77,29 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
     }
   ]
 
+  @routing_group_defs [
+    %{
+      key: "routing_bgp_counters",
+      label: "Routing: BGP Prefixes & Updates",
+      detail: "gnmi.routing.bgp.{prefixes_received,prefixes_sent,updates_received,updates_sent}"
+    },
+    %{
+      key: "routing_bgp_state",
+      label: "Routing: BGP Session State (OCSF)",
+      detail: "ON_CHANGE keyed BGP neighbor session-state -> OCSF 4001"
+    },
+    %{
+      key: "routing_igp_state",
+      label: "Routing: IS-IS & OSPFv2 Adjacencies (OCSF)",
+      detail: "ON_CHANGE IS-IS and OSPFv2 adjacency-state -> OCSF 4001"
+    },
+    %{
+      key: "routing_bfd_state",
+      label: "Routing: BFD Session State (OCSF)",
+      detail: "ON_CHANGE /bfd/interfaces/.../session-state -> OCSF 4001"
+    }
+  ]
+
   @preset_options [
     %{
       id: "standard_interface",
@@ -95,18 +118,35 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
       description: "Interface telemetry plus Optics transceiver DOM and ON_CHANGE BGP neighbor state transitions."
     },
     %{
+      id: "routing_control_plane",
+      label: "Routing Control Plane",
+      description:
+        "OpenConfig network-instance BGP prefix/update counters, BGP/IS-IS/OSPF adjacency state, and BFD session-state transitions."
+    },
+    %{
       id: "custom",
       label: "Custom",
       description: "Compose custom gNMI subscription paths and metric_mappings."
     }
   ]
 
-  def metric_groups, do: @metric_groups
+  def metric_groups do
+    routing_mappings = Presets.for_preset(:routing_control_plane).metric_mappings
+
+    routing_groups =
+      Enum.map(@routing_group_defs, fn defn ->
+        Map.put(defn, :paths, routing_paths_for_group(routing_mappings, defn.key))
+      end)
+
+    @metric_groups ++ routing_groups
+  end
+
   def preset_options, do: @preset_options
 
   def preset_label("standard_interface"), do: "Standard Interface"
   def preset_label("spectrum_x_roce"), do: "Spectrum-X RoCEv2"
   def preset_label("arista_sonic_optics"), do: "Arista / SONiC Optics"
+  def preset_label("routing_control_plane"), do: "Routing Control Plane"
   def preset_label("custom"), do: "Custom"
   def preset_label(nil), do: "Custom"
   def preset_label(""), do: "Custom"
@@ -118,7 +158,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
     patterns = MapSet.new(mappings, &(&1["gnmi_path_pattern"] || &1[:gnmi_path_pattern]))
 
     selected =
-      for group <- @metric_groups,
+      for group <- metric_groups(),
           Enum.any?(group.paths, &MapSet.member?(patterns, &1)),
           do: group.key
 
@@ -141,6 +181,9 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
 
       "arista_sonic_optics" ->
         ~w(in_octets out_octets mtu errors_discards_fcs optics_dom bgp_state)
+
+      "routing_control_plane" ->
+        ~w(routing_bgp_counters routing_bgp_state routing_igp_state routing_bfd_state)
 
       _ ->
         ~w(in_octets out_octets mtu)
@@ -171,11 +214,31 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
         heartbeat_interval_seconds: heartbeat_sec
       )
 
+    routing =
+      Presets.for_preset(:routing_control_plane,
+        sample_interval_seconds: sample_sec,
+        heartbeat_interval_seconds: heartbeat_sec
+      )
+
     all_mappings =
-      Enum.uniq_by(roce.metric_mappings ++ arista.metric_mappings, & &1["gnmi_path_pattern"])
+      Enum.uniq_by(
+        roce.metric_mappings ++ arista.metric_mappings ++ routing.metric_mappings,
+        & &1["gnmi_path_pattern"]
+      )
 
     interface_selected? =
       Enum.any?(~w(in_octets out_octets mtu errors_discards_fcs), &MapSet.member?(selected, &1))
+
+    selected_paths =
+      metric_groups()
+      |> Enum.filter(&MapSet.member?(selected, &1.key))
+      |> Enum.flat_map(& &1.paths)
+      |> MapSet.new()
+
+    routing_subscriptions =
+      Enum.filter(routing.subscriptions, fn sub ->
+        MapSet.member?(selected_paths, sub["path"])
+      end)
 
     subscriptions =
       []
@@ -233,12 +296,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
           "heartbeat_interval_ns" => heartbeat_ns
         }
       ])
-
-    selected_paths =
-      @metric_groups
-      |> Enum.filter(&MapSet.member?(selected, &1.key))
-      |> Enum.flat_map(& &1.paths)
-      |> MapSet.new()
+      |> maybe_append(routing_subscriptions != [], routing_subscriptions)
 
     selected_paths =
       if interface_selected? do
@@ -253,6 +311,28 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
       end)
 
     %{subscriptions: subscriptions, metric_mappings: metric_mappings}
+  end
+
+  defp routing_paths_for_group(mappings, "routing_bgp_counters") do
+    for m <- mappings, m["signal"] == "metric", do: m["gnmi_path_pattern"]
+  end
+
+  defp routing_paths_for_group(mappings, "routing_bgp_state") do
+    for m <- mappings, m["event_kind"] == "bgp_session_state", do: m["gnmi_path_pattern"]
+  end
+
+  defp routing_paths_for_group(mappings, "routing_igp_state") do
+    for m <- mappings,
+        m["event_kind"] in [
+          "isis_adjacency_state",
+          "ospf_neighbor_state",
+          "ospfv3_neighbor_state"
+        ],
+        do: m["gnmi_path_pattern"]
+  end
+
+  defp routing_paths_for_group(mappings, "routing_bfd_state") do
+    for m <- mappings, m["event_kind"] == "bfd_session_state", do: m["gnmi_path_pattern"]
   end
 
   defp maybe_append(list, true, items), do: list ++ items

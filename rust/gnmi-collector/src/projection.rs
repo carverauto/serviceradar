@@ -5,7 +5,7 @@
 //! `parse` enforces the single-update profile. `visit` streams multi-update
 //! notifications with all-or-nothing pre-validation before any callback runs.
 //! `visit_compiled` extends the same zero-alloc borrowed pipeline to compiled
-//! AI Fabric, Optics DOM, and ON_CHANGE event profiles.
+//! metric and ON_CHANGE event mappings.
 
 use crate::{
     config::{
@@ -17,7 +17,7 @@ use crate::{
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_INTERFACE_BYTES: usize = 128;
 pub const MAX_PATH_ELEMS: usize = 16;
-pub const MAX_POINT_ATTRS: usize = 4;
+pub const MAX_POINT_ATTRS: usize = 6;
 
 const SMALL_UPDATES: usize = 8;
 const INLINE_UPDATES: usize = 64;

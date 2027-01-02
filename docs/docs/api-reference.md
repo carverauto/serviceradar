@@ -482,6 +482,47 @@ The period's `email_dispatched_at` records the latest dispatch of either
 kind. A manual send leaves `auto_email_dispatched_at` unchanged and does
 not cancel a pending automatic send.
 
+## Routing and switching inventory
+
+These authenticated GET requests return JSON under `data`. Narrowly scoped
+clients need the listed scope in addition to the caller's RBAC permission.
+
+| Paths relative to `/api/v1/` | Narrow scope | Permission |
+| --- | --- | --- |
+| `routing/bgp`, `routing/igp`, `routing/bfd`, `routing/l2vpn` | `routing.read` | `observability.events.view` |
+| `l2/vlans`, `l2/stp`, `l2/arp`, `l2/fdb`, `l2/lags` | `l2.read` | `devices.view` |
+| `ipam/subnets`, `subnets/explore` | `l2.read` | `devices.view` |
+
+Use `GET /api/v1/routing/bgp?source=snmp` to list [unified peers](./bgp-routing.md#routing-control-plane)
+whose selected source is SNMP. Routing lists accept `limit` and `offset`.
+
+Use `GET /api/v1/routing/bfd?flapping=true` to restrict `data` to flapping
+sessions. The top-level `summary` still covers the fleet. Its `totals` and
+`by_os` count current sessions. In `periods`, `up` and `down` count telemetry
+samples and `flaps` counts recorded state transitions over the last hour,
+24 hours and seven days. One session can contribute many samples.
+Each session in `data` includes a `timeline` with the same counters for
+that session over `1h`, `24h` and `7d`. Sessions are identified by
+`device_uid`, `vrf`, `local_ip`, `remote_ip` and `interface_name`.
+If the session, timeline or summary query fails, the endpoint returns
+HTTP 503 with `{"error":"bfd_telemetry_unavailable"}`.
+
+Use `mac_address` to filter both `l2/arp` and `l2/fdb` by MAC address.
+
+Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
+paths accept `cidr` for a single prefix. Without `cidr`, `limit` and `offset`
+page through distinct networks after normalization. In either mode, `q`
+matches the network CIDR or an IP or MAC in its ARP/NDP entries before
+pagination, including entries for assigned addresses. Host details are bounded,
+so the utilization counts can exceed the number of hosts listed.
+Routing peers contribute to utilization and `routing_count` even when
+`routing_entries` is empty. Viewing peer details also requires the routing
+permission and, for narrowly scoped clients, the routing scope listed above.
+
+A nonempty `trace` takes precedence
+and returns `arp_entries` and `switchports`, for example
+`GET /api/v1/subnets/explore?trace=192.0.2.10`.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted

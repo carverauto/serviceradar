@@ -3,6 +3,18 @@
 
 use super::{ColumnSemantic, ColumnType, VizKind, VizMeta, VizSuggestion, col};
 
+pub(super) fn generic_table() -> VizMeta {
+    VizMeta {
+        columns: Vec::new(),
+        suggestions: vec![VizSuggestion {
+            kind: VizKind::Table,
+            x: None,
+            y: None,
+            series: None,
+        }],
+    }
+}
+
 pub(super) fn interfaces() -> VizMeta {
     VizMeta {
         columns: vec![

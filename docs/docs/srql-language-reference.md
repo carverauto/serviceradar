@@ -583,7 +583,16 @@ fields; using a field that the entity does not support returns an
 | `plugin_fleet` | `plugin_fleets` | WASM plugin assignments and current runtime evidence, one row per owner of a plugin on a partition and agent. Requires `plugins.view`. |
 | `interfaces` | `interface`, `discovered_interfaces` | Discovered network interfaces (time-series) |
 | `bmp_events` | `bmp_event`, `bmp_routing_events` | BGP Monitoring Protocol (BMP) routing events |
-| `bmp_peer_sessions` | `bmp_peer_session`, `bgp_peer_sessions`, `bgp_peer_session`, `bgp_peers`, `bmp_peers` | Current BGP peer session state projected from BMP (`platform.bmp_peer_sessions`). Requires `observability.events.view`. |
+| `bmp_peer_sessions` | `bmp_peer_session`, `bgp_peer_sessions`, `bgp_peer_session`, `bmp_peers` | Current BGP peer session state projected from BMP (`platform.bmp_peer_sessions`). Requires `observability.events.view`. |
+| `bgp_peers` | | [Unified BGP peers](./bgp-routing.md#routing-control-plane) across BMP, gNMI and SNMP. Requires `observability.events.view`. |
+| `igp_adjacencies` | | IS-IS and OSPF neighbors. Requires `observability.events.view`. |
+| `bfd_sessions` | | BFD session state and flap counts. Requires `observability.events.view`. |
+| `l2vpn_services` | | Current L2VPN service inventory. `mac_fdb_utilization_pct` is capped at 100% and returns `null` for a missing or nonpositive limit. Requires `observability.events.view`. |
+| `vlans` | | Per-device VLANs and distinct learned MAC counts. Requires `devices.view`. |
+| `stp_ports` | | Spanning tree port state. Requires `devices.view`. |
+| `arp_entries` | | IPv4 ARP and IPv6 neighbor mappings. Requires `devices.view`. |
+| `fdb_entries` | | MAC forwarding entries by VLAN and port. Requires `devices.view`. |
+| `subnets` | | One row per distinct nonempty prefix on each interface in the device's latest configuration revision. A dual-stack interface has separate IPv4 and IPv6 `cidr` rows. For utilization, see [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer). Requires `devices.view`. |
 | `horizon_outages` | | Horizon internet outages (`serviceradar.horizon_outages`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_bgp` | | Horizon BGP anomalies and watchlist events (`serviceradar.horizon_bgp_events`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_zombies` | | Horizon BGP zombie route episodes (`serviceradar.horizon_bgp_zombies`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
@@ -1287,6 +1296,10 @@ StarRocks, grouping by `router_ip`, `peer_ip`, `peer_asn`, `local_asn`,
 `rollup_stats:` are rejected.
 
 ### bmp_peer_sessions
+
+If a saved query used `in:bgp_peers` for BMP session fields such as
+`confidence` or `peer_distinguisher`, switch it to `in:bmp_peer_sessions`.
+Filtering unified peers by `source:bmp` still returns the unified row format.
 
 Current BGP peer session state projected from BMP into CNPG
 (`platform.bmp_peer_sessions`). Requires `observability.events.view`. `time:`

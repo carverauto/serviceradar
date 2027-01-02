@@ -31,7 +31,16 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         }
         "bmp_events" | "bmp_event" | "bmp_routing_events" => Ok(Entity::BmpEvents),
         "bmp_peer_sessions" | "bmp_peer_session" | "bgp_peer_sessions" | "bgp_peer_session"
-        | "bgp_peers" | "bmp_peers" => Ok(Entity::BmpPeerSessions),
+        | "bmp_peers" => Ok(Entity::BmpPeerSessions),
+        "bgp_peers" => Ok(Entity::BgpPeers),
+        "igp_adjacencies" => Ok(Entity::IgpAdjacencies),
+        "bfd_sessions" => Ok(Entity::BfdSessions),
+        "l2vpn_services" => Ok(Entity::L2vpnServices),
+        "vlans" => Ok(Entity::Vlans),
+        "stp_ports" => Ok(Entity::StpPorts),
+        "arp_entries" => Ok(Entity::ArpEntries),
+        "fdb_entries" => Ok(Entity::FdbEntries),
+        "subnets" => Ok(Entity::Subnets),
         "horizon_outages" => Ok(Entity::HorizonOutages),
         "horizon_bgp" => Ok(Entity::HorizonBgp),
         "horizon_zombies" => Ok(Entity::HorizonZombies),

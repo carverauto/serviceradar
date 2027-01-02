@@ -134,7 +134,7 @@ pub(super) const AUDIT_SUBJECT_PREFIX: &str = "telemetry.edge-record-audit.";
 const COMPRESSION_NONE: u64 = 1;
 const COMPRESSION_ZSTD: u64 = 2;
 
-/// All 13 state-bearing contracts whose decoded payload bytes travel to Core's
+/// All 15 state-bearing contracts whose decoded payload bytes travel to Core's
 /// `EdgeLedgerOwner`.
 const STATE_BEARING_CONTRACTS: &[&str] = &[
     "serviceradar.edge.recovery_control",
@@ -144,6 +144,8 @@ const STATE_BEARING_CONTRACTS: &[&str] = &[
     "serviceradar.mapper.devices.batch",
     "serviceradar.mapper.interfaces.batch",
     "serviceradar.mapper.topology.batch",
+    "serviceradar.mapper.l2_inventory.snapshot",
+    "serviceradar.mapper.routing.snapshot",
     "serviceradar.netprobe.discovery.batch",
     "serviceradar.sync.page.batch",
     "serviceradar.workload_identity.snapshot",

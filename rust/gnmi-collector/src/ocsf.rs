@@ -6,7 +6,7 @@
 //! Emits:
 //! - Class `6007` (`category_uid: 6`) for unary `Capabilities` probe results
 //! - Class `1008` (`category_uid: 1`) for collector lifecycle, gap/fault events, and WJH hardware drops
-//! - Class `4001` (`category_uid: 4`) for `ON_CHANGE` link (`oper-status`) and BGP (`session-state`) transitions.
+//! - Class `4001` (`category_uid: 4`) for `ON_CHANGE` link and routing transitions.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -287,6 +287,46 @@ fn notification_spec(kind: OnChangeEventKind, value: &str) -> (i32, i32, i32, i3
                 if est { 1 } else { 4 },
                 if est { 1 } else { 2 },
                 "gNMI BGP session-state transition on ",
+            )
+        }
+        OnChangeEventKind::IsisAdjacencyState => {
+            let up = value.eq_ignore_ascii_case("UP");
+            (
+                4001,
+                if up { 6 } else { 3 },
+                if up { 1 } else { 4 },
+                if up { 1 } else { 2 },
+                "gNMI IS-IS adjacency-state transition on ",
+            )
+        }
+        OnChangeEventKind::OspfNeighborState => {
+            let full = value.eq_ignore_ascii_case("FULL");
+            (
+                4001,
+                if full { 6 } else { 3 },
+                if full { 1 } else { 4 },
+                if full { 1 } else { 2 },
+                "gNMI OSPF neighbor-state transition on ",
+            )
+        }
+        OnChangeEventKind::Ospfv3NeighborState => {
+            let full = value.eq_ignore_ascii_case("FULL");
+            (
+                4001,
+                if full { 6 } else { 3 },
+                if full { 1 } else { 4 },
+                if full { 1 } else { 2 },
+                "gNMI OSPFv3 neighbor-state transition on ",
+            )
+        }
+        OnChangeEventKind::BfdSessionState => {
+            let up = value.eq_ignore_ascii_case("UP");
+            (
+                4001,
+                if up { 6 } else { 3 },
+                if up { 1 } else { 4 },
+                if up { 1 } else { 2 },
+                "gNMI BFD session-state transition on ",
             )
         }
         OnChangeEventKind::HardwareDropWjh => (1008, 2, 4, 2, "gNMI hardware drop (WJH) on "),

@@ -171,6 +171,39 @@ func (*DiscoveryEngine) walkIPAddrTable(client *gosnmp.GoSNMP) (map[string]int, 
 	return ipToIfIndex, ipToPrefixLen, nil
 }
 
+func (*DiscoveryEngine) walkIPAddrTableBounded(
+	client *gosnmp.GoSNMP,
+	maxEntries int,
+) (map[string]int, map[string]int, l2WalkStatus) {
+	ipToIfIndex := make(map[string]int)
+	ipToPrefixLen := make(map[string]int)
+	seen := 0
+
+	truncated, err := boundedBulkWalk(client, oidIPAddrTable, func(pdu gosnmp.SnmpPDU) error {
+		if maxEntries > 0 && seen >= maxEntries {
+			return errWalkCapReached
+		}
+		seen++
+
+		if strings.HasPrefix(pdu.Name, oidIPAdEntIfIndex) {
+			handleIPAdEntIfIndex(pdu, ipToIfIndex)
+		}
+		if strings.HasPrefix(pdu.Name, oidIPAdEntAddr) {
+			handleIPAdEntAddr(pdu, ipToIfIndex)
+		}
+		if strings.HasPrefix(pdu.Name, oidIPAdEntNetMask) {
+			handleIPAdEntNetMask(pdu, ipToPrefixLen)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, l2WalkStatus{truncated: truncated, err: fmt.Errorf("failed to walk ipAddrTable: %w", err)}
+	}
+
+	filterBroadcastAddresses(ipToIfIndex, ipToPrefixLen)
+	return ipToIfIndex, ipToPrefixLen, l2WalkStatus{truncated: truncated}
+}
+
 // associateIPsWithInterfaces associates IP addresses with interfaces
 func (*DiscoveryEngine) associateIPsWithInterfaces(ipToIfIndex map[string]int, ifMap map[int]*DiscoveredInterface) {
 	for ip, ifIndex := range ipToIfIndex {

@@ -674,3 +674,52 @@ func TestMapperServiceRunScheduledJobWithTriggerForwardsTriggerSource(t *testing
 		t.Fatalf("scheduled job options mutated: %+v", service.config.ScheduledJobs[0].Options)
 	}
 }
+
+func TestMapperResultPublisherL2AndRoutingSnapshots(t *testing.T) {
+	pub := NewMapperResultPublisher()
+
+	var l2Pub mapper.L2InventoryPublisher = pub
+	var routingPub mapper.RoutingSnapshotPublisher = pub
+
+	l2Snap := &mapper.L2InventorySnapshot{
+		DeviceUID:  "sr:sw-1",
+		TargetIP:   "192.0.2.10",
+		Generation: 42,
+		Complete:   true,
+		VLANs: []mapper.VLANEntry{
+			{VLANID: 100, Name: "CORP", Status: "active", TaggedPorts: []string{}, UntaggedPorts: []string{"Ethernet1/1"}},
+		},
+	}
+	if err := l2Pub.PublishL2Inventory(t.Context(), l2Snap); err != nil {
+		t.Fatalf("PublishL2Inventory error = %v", err)
+	}
+
+	routingSnap := &mapper.RoutingSnapshot{
+		DeviceUID: "sr:edge-1",
+		TargetIP:  "192.0.2.1",
+		BGPPeers: []mapper.BGPPeerSnapshot{
+			{VRF: "default", PeerIP: "198.51.100.2", RemoteASN: 64500, State: "established", Source: "snmp"},
+		},
+	}
+	if err := routingPub.PublishRoutingSnapshot(t.Context(), routingSnap); err != nil {
+		t.Fatalf("PublishRoutingSnapshot error = %v", err)
+	}
+
+	l2Pending := pub.PeekL2Snapshots()
+	if len(l2Pending) != 1 || l2Pending[0].DeviceUID != "sr:sw-1" {
+		t.Fatalf("unexpected pending L2 snapshots: %+v", l2Pending)
+	}
+	pub.AckL2Snapshots([]SnapshotAck{{DeviceUID: "sr:sw-1", Generation: 42}})
+	if len(pub.PeekL2Snapshots()) != 0 {
+		t.Fatalf("expected L2 snapshot queue empty after ack")
+	}
+
+	routingPending := pub.PeekRoutingSnapshots()
+	if len(routingPending) != 1 || routingPending[0].DeviceUID != "sr:edge-1" {
+		t.Fatalf("unexpected pending routing snapshots: %+v", routingPending)
+	}
+	pub.AckRoutingSnapshots([]SnapshotAck{{DeviceUID: "sr:edge-1", Generation: routingSnap.ObservedAt.UnixNano()}})
+	if len(pub.PeekRoutingSnapshots()) != 0 {
+		t.Fatalf("expected routing snapshot queue empty after ack")
+	}
+}

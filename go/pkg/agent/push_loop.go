@@ -174,18 +174,20 @@ type PushLoop struct {
 	// and netprobe discovery, workload identity snapshots, k8s public endpoint
 	// snapshots, endpoint inventory scans and bumblebee scans; nil when the
 	// spool did not open.
-	edgeDiscoverySpool     edgeMetricsAppender
-	mapperDevicesEdge      discoveryEdgeQueue
-	mapperInterfacesEdge   discoveryEdgeQueue
-	mapperTopologyEdge     discoveryEdgeQueue
-	netprobeEdge           discoveryEdgeQueue
-	workloadIdentityEdge   workloadIdentityEdgeQueue
-	k8sPublicEndpointsEdge k8sPublicEndpointsEdgeQueue
-	endpointInventoryEdge  endpointInventoryEdgeQueue
-	bumblebeeEdge          bumblebeeEdgeState
-	edgeRecordTrust        atomic.Pointer[edgerecord.TrustSnapshot]
-	edgeOutputGrants       edgeOutputGrants
-	edgeSpool              edgeSpoolRuntime
+	edgeDiscoverySpool         edgeMetricsAppender
+	mapperDevicesEdge          discoveryEdgeQueue
+	mapperInterfacesEdge       discoveryEdgeQueue
+	mapperTopologyEdge         discoveryEdgeQueue
+	mapperL2InventoryEdge      mapperSnapshotEdgeQueue
+	mapperRoutingSnapshotsEdge mapperSnapshotEdgeQueue
+	netprobeEdge               discoveryEdgeQueue
+	workloadIdentityEdge       workloadIdentityEdgeQueue
+	k8sPublicEndpointsEdge     k8sPublicEndpointsEdgeQueue
+	endpointInventoryEdge      endpointInventoryEdgeQueue
+	bumblebeeEdge              bumblebeeEdgeState
+	edgeRecordTrust            atomic.Pointer[edgerecord.TrustSnapshot]
+	edgeOutputGrants           edgeOutputGrants
+	edgeSpool                  edgeSpoolRuntime
 	// Each metric producer's bounded retry queue, oldest first. An entry is either
 	// an item no part of which the spool has admitted, or one built record of an
 	// item that already has a part in the spool.
@@ -682,7 +684,7 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 		if decision.shouldPush {
 			if p.pushRegularStatuses(ctx, statuses, decision.reason) {
 				p.recordStatusPush(decision.signature, now)
-				p.ackMapperRunReports(mapperReportAcks)
+				p.ackMapperStatusAcks(mapperReportAcks)
 			}
 		} else {
 			p.logger.Debug().Msg("Status unchanged; skipping status push")
@@ -697,6 +699,8 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 	p.pushMapperResults()
 	p.pushMapperInterfaces()
 	p.pushMapperTopology()
+	p.pushMapperL2Inventory()
+	p.pushMapperRoutingSnapshots()
 	p.pushSNMPMetrics(ctx)
 	p.pushNetprobeResults()
 	p.pushFlowAttribution()

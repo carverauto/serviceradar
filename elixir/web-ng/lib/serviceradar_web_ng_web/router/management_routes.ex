@@ -50,6 +50,21 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       get("/devices/:uid/hardware-resources", DeviceHardwareController, :hardware_resources)
       get("/devices/:uid/availability-heatmap", DeviceHardwareController, :availability_heatmap)
 
+      # Routing control-plane observability (observability.events.view)
+      get("/routing/bgp", RoutingController, :bgp)
+      get("/routing/igp", RoutingController, :igp)
+      get("/routing/bfd", RoutingController, :bfd)
+      get("/routing/l2vpn", RoutingController, :l2vpn)
+
+      # Persisted L2 switching inventory and Subnet Explorer (devices.view)
+      get("/l2/vlans", L2InventoryController, :vlans)
+      get("/l2/stp", L2InventoryController, :stp)
+      get("/l2/arp", L2InventoryController, :arp)
+      get("/l2/fdb", L2InventoryController, :fdb)
+      get("/l2/lags", L2InventoryController, :lags)
+      get("/ipam/subnets", SubnetExplorerController, :explore)
+      get("/subnets/explore", SubnetExplorerController, :explore)
+
       # Traffic Accounting & 95th-Percentile Billing + Datacenter Power JSON APIs
       get("/billing/accounts", AccountingController, :index_accounts)
       post("/billing/accounts", AccountingController, :create_account)

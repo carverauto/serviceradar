@@ -23,6 +23,11 @@ defmodule ServiceRadar.NetworkDiscovery do
     resource ServiceRadar.NetworkDiscovery.WorldLayout
     resource ServiceRadar.NetworkDiscovery.WorldPosition
     resource ServiceRadar.NetworkDiscovery.WorldRelation
+    resource ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan
+    resource ServiceRadar.NetworkDiscovery.L2Inventory.DeviceStpPort
+    resource ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry
+    resource ServiceRadar.NetworkDiscovery.L2Inventory.DeviceFdbEntry
+    resource ServiceRadar.NetworkDiscovery.L2Inventory.InterfaceLagMember
   end
 
   authorization do

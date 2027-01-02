@@ -93,7 +93,8 @@ pub(super) async fn emit_self_telemetry(
     if now_ns == 0 {
         return;
     }
-    let attrs = [("worker", worker_label), ("", ""), ("", ""), ("", "")];
+    let mut attrs = [("", ""); crate::projection::MAX_POINT_ATTRS];
+    attrs[0] = ("worker", worker_label);
     let queue_depth = publisher.in_flight() as u64;
 
     builder.clear();

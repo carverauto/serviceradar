@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
   @moduledoc false
 
   import Phoenix.Component, only: [assign: 3, to_form: 2]
+  import Phoenix.LiveView, only: [stream: 3, stream_configure: 3]
 
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime
@@ -189,8 +190,122 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:alerts_loading, false)
     |> assign(:alerts_error, nil)
     |> assign(:alerts_request_ref, nil)
+    |> assign(:lag_members_by_interface, %{})
+    |> assign(:l2_subtab, "vlans")
+    |> assign(:l2_pages, %{"vlans" => 1, "stp" => 1, "arp" => 1, "fdb" => 1, "neighbours" => 1})
+    |> assign(:l2_has_next, %{
+      "vlans" => false,
+      "stp" => false,
+      "arp" => false,
+      "fdb" => false,
+      "neighbours" => false
+    })
+    |> assign(:l2_row_counts, %{
+      "vlans" => 0,
+      "stp" => 0,
+      "arp" => 0,
+      "fdb" => 0,
+      "neighbours" => 0
+    })
+    |> assign(:l2_errors, %{})
+    |> assign(:routing_pages, %{"bgp" => 1, "igp" => 1, "bfd" => 1, "l2vpn" => 1})
+    |> assign(:routing_has_next, %{
+      "bgp" => false,
+      "igp" => false,
+      "bfd" => false,
+      "l2vpn" => false
+    })
+    |> assign(:routing_row_counts, %{"bgp" => 0, "igp" => 0, "bfd" => 0, "l2vpn" => 0})
+    |> assign(:routing_errors, %{})
+    |> configure_routing_l2_streams()
     |> SoftwareRuntime.assign_defaults()
     |> DeviceLocationRuntime.assign_defaults()
+  end
+
+  defp configure_routing_l2_streams(socket) do
+    socket
+    |> stream_configure(:device_l2_vlans, dom_id: &stream_row_dom_id("device-l2-vlan", &1, [:id, :vlan_id]))
+    |> stream_configure(
+      :device_l2_stp_ports,
+      dom_id: &stream_row_dom_id("device-l2-stp", &1, [:id, :instance_id, :if_name])
+    )
+    |> stream_configure(
+      :device_l2_arp_entries,
+      dom_id: &stream_row_dom_id("device-l2-arp", &1, [:id, :vrf, :ip_address])
+    )
+    |> stream_configure(
+      :device_l2_fdb_entries,
+      dom_id: &stream_row_dom_id("device-l2-fdb", &1, [:id, :vlan_id, :mac_address, :if_name])
+    )
+    |> stream_configure(
+      :device_l2_neighbours,
+      dom_id:
+        &stream_row_dom_id("device-l2-neighbour", &1, [
+          :id,
+          :protocol,
+          :local_if_name,
+          :neighbor_id,
+          :neighbor_port,
+          :neighbor_ip
+        ])
+    )
+    |> stream_configure(
+      :device_routing_bgp,
+      dom_id: &stream_row_dom_id("device-routing-bgp", &1, [:id, :vrf, :peer_ip])
+    )
+    |> stream_configure(
+      :device_routing_igp,
+      dom_id:
+        &stream_row_dom_id("device-routing-igp", &1, [
+          :id,
+          :protocol,
+          :level_or_area,
+          :interface_name,
+          :neighbor_id
+        ])
+    )
+    |> stream_configure(
+      :device_routing_bfd,
+      dom_id:
+        &stream_row_dom_id("device-routing-bfd", &1, [
+          :id,
+          :vrf,
+          :remote_ip,
+          :interface_name
+        ])
+    )
+    |> stream_configure(
+      :device_routing_l2vpn,
+      dom_id: &stream_row_dom_id("device-routing-l2vpn", &1, [:id, :service_type, :service_name])
+    )
+    |> stream(:device_l2_vlans, [])
+    |> stream(:device_l2_stp_ports, [])
+    |> stream(:device_l2_arp_entries, [])
+    |> stream(:device_l2_fdb_entries, [])
+    |> stream(:device_l2_neighbours, [])
+    |> stream(:device_routing_bgp, [])
+    |> stream(:device_routing_igp, [])
+    |> stream(:device_routing_bfd, [])
+    |> stream(:device_routing_l2vpn, [])
+  end
+
+  defp stream_row_dom_id(prefix, row, keys) do
+    case Map.get(row, :id) do
+      id when is_binary(id) and id != "" ->
+        "#{prefix}-#{sanitize_dom_token(id)}"
+
+      _ ->
+        suffix =
+          keys
+          |> Enum.map_join("-", fn key -> row |> Map.get(key) |> to_string() |> sanitize_dom_token() end)
+          |> String.trim("-")
+
+        if suffix == "", do: "#{prefix}-#{:erlang.phash2(row)}", else: "#{prefix}-#{suffix}"
+    end
+  end
+
+  defp sanitize_dom_token(value) do
+    String.replace(value, ~r/[^a-zA-Z0-9_-]/, "-")
   end
 
   defp default_srql do

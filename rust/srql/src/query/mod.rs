@@ -54,6 +54,7 @@ mod otel_metrics;
 mod otel_services;
 mod provider;
 mod public_endpoints;
+mod routing_l2;
 mod rum_beacons;
 mod security_events;
 mod services;

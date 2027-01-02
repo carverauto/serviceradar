@@ -45,6 +45,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.EdgeLedgerOwner do
                              "serviceradar.mapper.devices.batch",
                              "serviceradar.mapper.interfaces.batch",
                              "serviceradar.mapper.topology.batch",
+                             "serviceradar.mapper.l2_inventory.snapshot",
+                             "serviceradar.mapper.routing.snapshot",
                              "serviceradar.netprobe.discovery.batch",
                              "serviceradar.sync.page.batch",
                              "serviceradar.workload_identity.snapshot",

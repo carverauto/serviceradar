@@ -43,6 +43,14 @@ flowchart LR
   Core -->|"flows; logs, metrics (when StarRocks on)"| Warehouse
 ```
 
+Core keeps current routing and switching inventory in CNPG and tracks BFD flap
+windows during snapshot ingest. Core publishes `MetricBatch` protobufs on
+`metrics.routing.{bgp,igp,bfd}`. The `routing.bgp.updates_in` and
+`routing.bgp.updates_out` metrics are cumulative monotonic 64-bit sums.
+Core publishes routing state changes as OCSF class 4001 JSON on
+`events.ocsf.routing.v1`. The Rust telemetry writer persists both to
+StarRocks when enabled or CNPG otherwise.
+
 Syslog arrives as OTLP protobuf. Trapd sends zstd-compressed OTLP protobuf
 to the dedicated `SNMP_TRAPS` work queue. The Rust telemetry writer reads
 both streams and writes logs to StarRocks when enabled or to CNPG otherwise.
@@ -281,6 +289,13 @@ or `MapperResultsIngestor` (interfaces and topology), so the DIRE run ledgers,
 incomplete-run population guard and conflicting-identity refusal apply. A
 sync page the spool refuses fails its run. The projection rules are the
 discovery projectors under `ServiceRadar.Edge.Projectors`.
+
+Mapper sends switching inventory and routing state as separate per-device
+[snapshot records](./durable-edge-records.md#supported-data-families).
+If the discovery spool temporarily refuses a snapshot, the agent retries
+that generation before reading newer snapshots of the same kind. Core routes
+the payloads to `L2Inventory.SnapshotStore` and `Routing.SnapshotIngestor`,
+respectively.
 
 Workload identity snapshots ride the
 `serviceradar.workload_identity.snapshot` contract. The agent holds at most one

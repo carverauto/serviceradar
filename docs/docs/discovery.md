@@ -34,6 +34,33 @@ alarms with incomplete data. If only the Cisco sensor value walk is
 incomplete, Mapper still applies Cisco thresholds to matching standard
 ENTITY-SENSOR-MIB readings.
 
+### Switching inventory and Subnet Explorer
+
+During SNMP topology discovery, Mapper also polls supported switching and
+[routing](./bgp-routing.md#routing-control-plane) tables. Open `/vlans` to
+compare VLANs across devices. The matrix counts each learned MAC once per
+VLAN across switches. On a device, use **L2 Switching** to inspect
+VLANs, spanning tree ports, ARP/NDP and forwarding database (FDB) entries.
+Interface badges identify link aggregation group (LAG) membership.
+
+Snapshots have per-device row limits. An incomplete or truncated table
+cannot establish that a missing entry has disappeared. Pruning requires
+a completed poll of that table and an entry older than the default 24-hour TTL.
+When a poll omits a VLAN or L2VPN service's MAC count, the inventory retains
+the previous count. A new row defaults to zero until a count is available.
+
+Open `/subnets` to explore IPv4 and IPv6 prefixes from the latest device
+configurations. Utilization compares addresses observed on interfaces, in
+ARP/NDP tables or on routing peers with the usable host count. IPv4 network
+and broadcast addresses are excluded for prefixes through `/30`. All addresses
+count as usable for IPv4 `/31` and `/32` and for IPv6. An unobserved address
+may still be in use. Trace an IP or MAC to see matching neighbor
+records and the VLANs and switchports listed for that MAC in the FDB.
+An IPv6 link-local address can match multiple neighbors on the same device.
+In the [trace API response](./api-reference.md#routing-and-switching-inventory),
+check `if_name` and `vrf` in each `arp_entries` record before tracing the
+corresponding MAC to a switchport.
+
 ### Polling a Mapper job
 
 The gRPC `StartDiscovery` call returns a discovery ID when the Mapper accepts

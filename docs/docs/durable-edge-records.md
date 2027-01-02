@@ -420,6 +420,8 @@ Core issues standing grants for these contracts (all version 1):
 | `serviceradar.mapper.devices.batch` | mapper device discovery |
 | `serviceradar.mapper.interfaces.batch` | mapper interface discovery |
 | `serviceradar.mapper.topology.batch` | mapper topology links |
+| `serviceradar.mapper.l2_inventory.snapshot` | mapper switching inventory |
+| `serviceradar.mapper.routing.snapshot` | mapper routing state |
 | `serviceradar.netprobe.discovery.batch` | netprobe discovery |
 | `serviceradar.sync.page.batch` | integration sync pages |
 | `serviceradar.workload_identity.snapshot` | workload identity snapshots |

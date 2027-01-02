@@ -39,6 +39,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:gnmi_probe_error, :string, default: nil)
   attr(:snmp_polling_source, :map, default: nil)
   attr(:interface_metrics_busy, :boolean, default: false)
+  attr(:lag_members_by_interface, :map, default: %{})
 
   def interfaces_tab_content(assigns) do
     selected_count = MapSet.size(assigns.selected_interfaces)
@@ -250,6 +251,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
             timezone={@timezone}
             can_edit={@can_edit}
             interface_metrics_busy={@interface_metrics_busy}
+            lag_members_by_interface={@lag_members_by_interface}
           />
         </div>
       </div>
@@ -903,6 +905,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 selected={to_string(@override_form[:preset].value) == "arista_sonic_optics"}
               >
                 Arista / SONiC Optics
+              </option>
+              <option
+                value="routing_control_plane"
+                selected={to_string(@override_form[:preset].value) == "routing_control_plane"}
+              >
+                Routing Control Plane
               </option>
               <option value="custom" selected={to_string(@override_form[:preset].value) == "custom"}>
                 Custom
