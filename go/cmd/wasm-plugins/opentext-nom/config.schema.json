@@ -9,7 +9,7 @@
     "devices": {
       "type": "array",
       "maxItems": 32,
-      "title": "Running-config devices",
+      "title": "Devices for configuration retrieval",
       "description": "Devices for config retrieve. All configs are retrieved before any artifact is staged. An empty list keeps the retrieve schedule disabled.",
       "items": {
         "type": "object",
@@ -108,8 +108,8 @@
     },
     "target_query": {
       "type": "string",
-      "title": "Interface check: target devices (SRQL)",
-      "description": "Interface config check only. SRQL device query selecting the endpoints to check, for example in:devices switch_port_attachment.switch_hostname:%. Ignored by inventory.",
+      "title": "Target devices (SRQL)",
+      "description": "Required for scheduled configuration sync and interface config checks. Select devices to sync or endpoints to check. Inventory ignores this query.",
       "x-serviceradar-ui-advanced": true
     },
     "target_fields": {
