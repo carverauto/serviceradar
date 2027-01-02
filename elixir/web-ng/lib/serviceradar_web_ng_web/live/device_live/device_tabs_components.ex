@@ -3,10 +3,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
 
   use ServiceRadarWebNGWeb, :html
 
-  @system_tabs ~w(health hardware_inventory power software guests process-listeners profiles)
-  @network_tabs ~w(interfaces l2 routing configs flows snmp mtr active-fingerprint)
-  @observability_tabs ~w(events alerts logs snmp_traps)
-
   attr(:device_row, :map, default: nil)
   attr(:active_tab, :string, required: true)
   attr(:software_tab_visible, :boolean, default: false)
@@ -29,206 +25,176 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:can_view_l2, :boolean, default: false)
   attr(:can_view_routing, :boolean, default: false)
   attr(:configs_tab_visible, :boolean, default: false)
+  attr(:open_alerts_count, :any, default: nil)
 
   def device_tabs(assigns) do
-    categories = build_categories(assigns)
-    active_category = category_for_tab(assigns.active_tab)
-    active_sub_tabs = Map.get(categories, active_category, [])
+    overview_item = tab_item("details", "Overview", "hero-document-text", true)
+    groups = build_groups(assigns)
 
-    visible_categories =
+    visible_groups =
       Enum.filter(
         [
-          %{key: :overview, label: "Overview", icon: "hero-document-text", items: [%{id: "details"}]},
-          %{key: :system, label: "System", icon: "hero-cpu-chip", items: categories.system},
-          %{key: :network, label: "Network", icon: "hero-globe-alt", items: categories.network},
-          %{key: :observability, label: "Observability", icon: "hero-bell-alert", items: categories.observability}
+          %{key: :network, label: "Network", items: groups.network},
+          %{key: :system, label: "System", items: groups.system},
+          %{key: :observability, label: "Observability", items: groups.observability}
         ],
         &(&1.items != [])
       )
 
+    all_items = [overview_item | Enum.flat_map(visible_groups, & &1.items)]
+    active_item = Enum.find(all_items, overview_item, &(&1.id == assigns.active_tab))
+
     assigns =
       assigns
-      |> assign(:visible_categories, visible_categories)
-      |> assign(:active_category, active_category)
-      |> assign(:active_sub_tabs, active_sub_tabs)
+      |> assign(:overview_item, overview_item)
+      |> assign(:visible_groups, visible_groups)
+      |> assign(:active_item, active_item)
 
     ~H"""
-    <div :if={is_map(@device_row)} id="device-tabs-nav">
-      <div class="sr-ui-tabs sr-ui-tabs-boxed" role="tablist" aria-label="Device sections">
-        <%= for category <- @visible_categories do %>
-          <.category_tab
-            category={category}
-            active={@active_category == category.key}
-          />
-        <% end %>
-      </div>
-
-      <div
-        :if={@active_category != :overview and @active_sub_tabs != []}
-        id="device-sub-tabs"
-        class="mt-2 flex flex-wrap items-center gap-1 rounded-lg border border-sr-line/70 bg-sr-subtle/30 p-1.5"
-        role="tablist"
-        aria-label="Section views"
+    <div :if={is_map(@device_row)} class="min-w-0 lg:sticky lg:top-4">
+      <input
+        type="checkbox"
+        id="device-sections-drawer"
+        class="peer sr-only lg:hidden"
+      />
+      <label
+        for="device-sections-drawer"
+        class={[
+          "flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-sr-line bg-sr-surface px-3.5 py-2.5 text-sm transition-colors hover:bg-sr-subtle/50",
+          "lg:hidden",
+          "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-sr-focus",
+          "peer-checked:rounded-b-none peer-checked:border-b-0"
+        ]}
       >
-        <%= for item <- @active_sub_tabs do %>
-          <.sub_tab item={item} active={@active_tab == item.id} />
-        <% end %>
-      </div>
+        <span class="flex min-w-0 items-center gap-2">
+          <span class="text-xs font-medium text-sr-muted">Section:</span>
+          <.icon name={@active_item.icon} class="size-4 shrink-0 text-sr-brand" />
+          <span class="truncate font-semibold text-sr-ink">{@active_item.label}</span>
+        </span>
+        <span class="flex shrink-0 items-center gap-1.5 text-xs text-sr-muted">
+          <span class="sr-only">Toggle device sections menu</span>
+          <.icon name="hero-bars-3" class="size-4" />
+        </span>
+      </label>
+
+      <aside class="hidden peer-checked:block lg:block rounded-xl max-lg:rounded-t-none border border-sr-line bg-sr-surface p-2">
+        <nav id="device-tabs-nav" aria-label="Device sections" class="space-y-0.5">
+          <.rail_item item={@overview_item} active={@active_tab == @overview_item.id} />
+
+          <div :for={group <- @visible_groups} data-nav-group={group.key}>
+            <div
+              id={"device-nav-group-#{group.key}"}
+              class="px-2.5 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-sr-ink/45"
+            >
+              {group.label}
+            </div>
+            <ul aria-labelledby={"device-nav-group-#{group.key}"} class="space-y-0.5">
+              <li :for={item <- group.items}>
+                <.rail_item item={item} active={@active_tab == item.id} />
+              </li>
+            </ul>
+          </div>
+        </nav>
+      </aside>
     </div>
-    """
-  end
-
-  @doc false
-  def category_for_tab(tab) when tab in @system_tabs, do: :system
-  def category_for_tab(tab) when tab in @network_tabs, do: :network
-  def category_for_tab(tab) when tab in @observability_tabs, do: :observability
-  def category_for_tab(_tab), do: :overview
-
-  attr(:category, :map, required: true)
-  attr(:active, :boolean, required: true)
-
-  defp category_tab(%{category: %{key: :overview}} = assigns) do
-    ~H"""
-    <button
-      id="device-tab-category-overview"
-      data-tab-category="overview"
-      type="button"
-      role="tab"
-      aria-selected={to_string(@active)}
-      phx-click="switch_tab"
-      phx-value-tab="details"
-      class={["sr-ui-tab", @active && "sr-ui-tab-active"]}
-    >
-      <.icon name={@category.icon} class="size-4 mr-1.5" /> {@category.label}
-    </button>
-    """
-  end
-
-  defp category_tab(assigns) do
-    category = assigns.category
-    enabled_switch = Enum.find(category.items, fn item -> not Map.get(item, :navigate?) and not item.disabled end)
-    only_nav = single_navigate_item(category.items)
-    all_disabled? = is_nil(enabled_switch) and is_nil(only_nav)
-
-    assigns =
-      assigns
-      |> assign(:cat_id, "device-tab-category-#{category.key}")
-      |> assign(:cat_key, Atom.to_string(category.key))
-      |> assign(:enabled_switch, enabled_switch)
-      |> assign(:only_nav, only_nav)
-      |> assign(:all_disabled, all_disabled?)
-
-    ~H"""
-    <%= cond do %>
-      <% not is_nil(@enabled_switch) -> %>
-        <button
-          id={@cat_id}
-          data-tab-category={@cat_key}
-          type="button"
-          role="tab"
-          aria-selected={to_string(@active)}
-          phx-click="switch_tab"
-          phx-value-tab={@enabled_switch.id}
-          class={["sr-ui-tab", @active && "sr-ui-tab-active"]}
-        >
-          <.icon name={@category.icon} class="size-4 mr-1.5" /> {@category.label}
-        </button>
-      <% not is_nil(@only_nav) -> %>
-        <.link
-          id={@cat_id}
-          data-tab-category={@cat_key}
-          navigate={@only_nav.navigate}
-          class={["sr-ui-tab", @active && "sr-ui-tab-active"]}
-        >
-          <.icon name={@category.icon} class="size-4 mr-1.5" /> {@category.label}
-        </.link>
-      <% true -> %>
-        <button
-          id={@cat_id}
-          data-tab-category={@cat_key}
-          type="button"
-          role="tab"
-          aria-selected={to_string(@active)}
-          disabled={@all_disabled}
-          class={["sr-ui-tab opacity-60", @active && "sr-ui-tab-active"]}
-        >
-          <.ui_spinner size="xs" class="mr-1.5" /> {@category.label}
-        </button>
-    <% end %>
     """
   end
 
   attr(:item, :map, required: true)
   attr(:active, :boolean, required: true)
 
-  defp sub_tab(%{item: %{navigate?: true}} = assigns) do
+  defp rail_item(%{item: %{navigate?: true}} = assigns) do
     ~H"""
     <.link
       id={@item.dom_id}
       navigate={@item.navigate}
-      class="sr-ui-tab min-h-8 px-2.5 py-1 text-xs"
+      aria-current={@active && "page"}
+      class={rail_item_classes(@active, false)}
     >
-      <.icon name={@item.icon} class="size-3.5 mr-1.5" /> {@item.label}
+      <.icon name={@item.icon} class={rail_icon_classes(@active)} />
+      <span class="min-w-0 flex-1 truncate">{@item.label}</span>
+      <.rail_badge badge={@item.badge} active={@active} id={@item.id} />
     </.link>
     """
   end
 
-  defp sub_tab(assigns) do
+  defp rail_item(assigns) do
     ~H"""
     <button
       id={@item.dom_id}
       type="button"
-      role="tab"
-      aria-selected={to_string(@active)}
       phx-click="switch_tab"
       phx-value-tab={@item.id}
       disabled={@item.disabled}
       title={@item.title}
-      class={[
-        "sr-ui-tab min-h-8 px-2.5 py-1 text-xs",
-        @active && "sr-ui-tab-active",
-        @item.disabled && "opacity-60"
-      ]}
+      aria-current={@active && "true"}
+      class={rail_item_classes(@active, @item.disabled)}
     >
-      <.ui_spinner :if={@item.spinner} size="xs" class="mr-1.5" />
-      <.icon :if={!@item.spinner} name={@item.icon} class="size-3.5 mr-1.5" /> {@item.label}
+      <.ui_spinner :if={@item.spinner} size="xs" class="shrink-0" />
+      <.icon :if={!@item.spinner} name={@item.icon} class={rail_icon_classes(@active)} />
+      <span class="min-w-0 flex-1 truncate">{@item.label}</span>
+      <.rail_badge badge={@item.badge} active={@active} id={@item.id} />
     </button>
     """
   end
 
-  defp build_categories(assigns) do
-    uid = if is_map(assigns.device_row), do: Map.get(assigns.device_row, "uid")
+  attr(:badge, :any, default: nil)
+  attr(:active, :boolean, default: false)
+  attr(:id, :string, required: true)
 
-    system =
-      Enum.reject(
-        [
-          tab_item("health", "Health", "hero-heart", assigns.has_hardware_health),
-          tab_item("hardware_inventory", "Inventory", "hero-server", assigns.has_hardware_inventory),
-          nav_item(
-            "power",
-            "Power",
-            "hero-bolt",
-            assigns.power_tab_visible and is_binary(uid),
-            if(is_binary(uid), do: ~p"/devices/#{uid}/power")
-          ),
-          tab_item("software", "Software", "hero-cube", assigns.software_tab_visible),
-          tab_item("guests", "Guests", "hero-squares-2x2", assigns.has_virtualization_guests),
-          tab_item("process-listeners", "Process Listeners", "hero-command-line", assigns.process_listeners_tab_visible),
-          tab_item("profiles", "Profiles", "hero-cog-6-tooth", assigns.sysmon_presence)
-        ],
-        &is_nil/1
-      )
+  defp rail_badge(assigns) do
+    ~H"""
+    <span
+      :if={is_integer(@badge) and @badge > 0}
+      data-tab-badge={@id}
+      class={[
+        "ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none tabular-nums",
+        if(@active, do: "bg-sr-subtle text-sr-ink", else: "bg-sr-subtle/80 text-sr-muted")
+      ]}
+    >
+      {if(@badge > 99, do: "99+", else: @badge)}
+      <span class="sr-only">open</span>
+    </span>
+    """
+  end
+
+  defp rail_item_classes(active, disabled) do
+    [
+      "relative flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left text-sm transition-colors",
+      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sr-focus",
+      cond do
+        disabled ->
+          "cursor-not-allowed border-transparent text-sr-muted opacity-60"
+
+        active ->
+          "border-sr-line bg-sr-control font-semibold text-sr-ink shadow-xs before:pointer-events-none before:absolute before:inset-y-2 before:left-0 before:rounded-full before:border-l-2 before:border-sr-brand"
+
+        true ->
+          "border-transparent text-sr-muted hover:bg-sr-subtle/70 hover:text-sr-ink"
+      end
+    ]
+  end
+
+  defp rail_icon_classes(true), do: "size-4 shrink-0 text-sr-brand"
+  defp rail_icon_classes(false), do: "size-4 shrink-0 opacity-75"
+
+  defp build_groups(assigns) do
+    uid = if is_map(assigns.device_row), do: Map.get(assigns.device_row, "uid")
 
     network =
       Enum.reject(
         [
-          tab_item("interfaces", "Interfaces", "hero-server-stack", assigns.has_ifaces or assigns.details_loading,
+          tab_item(
+            "interfaces",
+            "Interfaces",
+            "hero-server-stack",
+            assigns.has_ifaces or assigns.details_loading,
             disabled: !assigns.has_ifaces,
             spinner: !assigns.has_ifaces,
             title: availability_title("Interfaces", assigns.interface_availability, assigns.details_loading)
           ),
-          tab_item("l2", "L2 Switching", "hero-squares-plus", assigns.can_view_l2, dom_id: "device-tab-l2"),
-          tab_item("routing", "Routing", "hero-globe-alt", assigns.can_view_routing, dom_id: "device-tab-routing"),
+          tab_item("l2", "L2 Switching", "hero-squares-plus", assigns.can_view_l2),
+          tab_item("routing", "Routing", "hero-globe-alt", assigns.can_view_routing),
           nav_item(
             "configs",
             "Configs",
@@ -237,7 +203,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
             if(is_binary(uid), do: ~p"/devices/#{uid}/configs"),
             dom_id: "device-configs-tab"
           ),
-          tab_item("flows", "Flows", "hero-arrows-right-left", assigns.has_flows or assigns.details_loading,
+          tab_item(
+            "flows",
+            "Flows",
+            "hero-arrows-right-left",
+            assigns.has_flows or assigns.details_loading,
             disabled: !assigns.has_flows,
             spinner: !assigns.has_flows,
             title: availability_title("Flows", assigns.flow_availability, assigns.details_loading)
@@ -254,18 +224,43 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
         &is_nil/1
       )
 
+    system =
+      Enum.reject(
+        [
+          tab_item("health", "Health", "hero-heart", assigns.has_hardware_health),
+          tab_item("hardware_inventory", "Inventory", "hero-server", assigns.has_hardware_inventory),
+          nav_item(
+            "power",
+            "Power",
+            "hero-bolt",
+            assigns.power_tab_visible and is_binary(uid),
+            if(is_binary(uid), do: ~p"/devices/#{uid}/power")
+          ),
+          tab_item("software", "Software", "hero-cube", assigns.software_tab_visible),
+          tab_item("guests", "Guests", "hero-squares-2x2", assigns.has_virtualization_guests),
+          tab_item(
+            "process-listeners",
+            "Process Listeners",
+            "hero-command-line",
+            assigns.process_listeners_tab_visible
+          ),
+          tab_item("profiles", "Profiles", "hero-cog-6-tooth", assigns.sysmon_presence)
+        ],
+        &is_nil/1
+      )
+
     observability =
       Enum.reject(
         [
           tab_item("events", "Events", "hero-bolt", true),
-          tab_item("alerts", "Alerts", "hero-bell-alert", true),
+          tab_item("alerts", "Alerts", "hero-bell-alert", true, badge: assigns.open_alerts_count),
           tab_item("logs", "Logs", "hero-clipboard-document-list", assigns.has_logs),
           tab_item("snmp_traps", "SNMP Traps", "hero-radio", assigns.has_snmp_traps)
         ],
         &is_nil/1
       )
 
-    %{system: system, network: network, observability: observability}
+    %{network: network, system: system, observability: observability}
   end
 
   defp tab_item(id, label, icon, visible, opts \\ [])
@@ -276,10 +271,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
       id: id,
       label: label,
       icon: icon,
-      dom_id: Keyword.get(opts, :dom_id),
+      dom_id: Keyword.get(opts, :dom_id, "device-tab-#{id}"),
       disabled: Keyword.get(opts, :disabled, false),
       spinner: Keyword.get(opts, :spinner, false),
       title: Keyword.get(opts, :title),
+      badge: Keyword.get(opts, :badge),
       navigate?: false
     }
   end
@@ -292,17 +288,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
       id: id,
       label: label,
       icon: icon,
-      dom_id: Keyword.get(opts, :dom_id),
+      dom_id: Keyword.get(opts, :dom_id, "device-tab-#{id}"),
       disabled: false,
       spinner: false,
       title: nil,
+      badge: Keyword.get(opts, :badge),
       navigate?: true,
       navigate: path
     }
   end
-
-  defp single_navigate_item([%{navigate?: true} = item]), do: item
-  defp single_navigate_item(_items), do: nil
 
   defp availability_title(label, _availability, true), do: "Checking #{availability_subject(label)} availability"
 
