@@ -1801,37 +1801,13 @@ func TestUniFiLinkDedupKeyIncludesChassisAndPortWhenMgmtAddrMissing(t *testing.T
 
 func TestAddPoEMetadata(t *testing.T) {
 	tests := []struct {
-		name string
-		port *struct {
-			Idx          int    `json:"idx"`
-			State        string `json:"state"`
-			Connector    string `json:"connector"`
-			MaxSpeedMbps int    `json:"maxSpeedMbps"`
-			SpeedMbps    int    `json:"speedMbps"`
-			PoE          struct {
-				Standard string `json:"standard"`
-				Type     int    `json:"type"`
-				Enabled  bool   `json:"enabled"`
-				State    string `json:"state"`
-			} `json:"poe,omitempty"`
-		}
+		name         string
+		port         *UniFiInterfacePort
 		expectedKeys []string
 	}{
 		{
 			name: "port with PoE enabled",
-			port: &struct {
-				Idx          int    `json:"idx"`
-				State        string `json:"state"`
-				Connector    string `json:"connector"`
-				MaxSpeedMbps int    `json:"maxSpeedMbps"`
-				SpeedMbps    int    `json:"speedMbps"`
-				PoE          struct {
-					Standard string `json:"standard"`
-					Type     int    `json:"type"`
-					Enabled  bool   `json:"enabled"`
-					State    string `json:"state"`
-				} `json:"poe,omitempty"`
-			}{
+			port: &UniFiInterfacePort{
 				Idx:          1,
 				State:        "up",
 				Connector:    "RJ45",
@@ -1853,19 +1829,7 @@ func TestAddPoEMetadata(t *testing.T) {
 		},
 		{
 			name: "port with PoE disabled",
-			port: &struct {
-				Idx          int    `json:"idx"`
-				State        string `json:"state"`
-				Connector    string `json:"connector"`
-				MaxSpeedMbps int    `json:"maxSpeedMbps"`
-				SpeedMbps    int    `json:"speedMbps"`
-				PoE          struct {
-					Standard string `json:"standard"`
-					Type     int    `json:"type"`
-					Enabled  bool   `json:"enabled"`
-					State    string `json:"state"`
-				} `json:"poe,omitempty"`
-			}{
+			port: &UniFiInterfacePort{
 				Idx:          2,
 				State:        "up",
 				Connector:    "RJ45",
@@ -1887,19 +1851,7 @@ func TestAddPoEMetadata(t *testing.T) {
 		},
 		{
 			name: "port without PoE",
-			port: &struct {
-				Idx          int    `json:"idx"`
-				State        string `json:"state"`
-				Connector    string `json:"connector"`
-				MaxSpeedMbps int    `json:"maxSpeedMbps"`
-				SpeedMbps    int    `json:"speedMbps"`
-				PoE          struct {
-					Standard string `json:"standard"`
-					Type     int    `json:"type"`
-					Enabled  bool   `json:"enabled"`
-					State    string `json:"state"`
-				} `json:"poe,omitempty"`
-			}{
+			port: &UniFiInterfacePort{
 				Idx:          3,
 				State:        "up",
 				Connector:    "RJ45",

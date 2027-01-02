@@ -186,6 +186,32 @@ func (e *DiscoveryEngine) querySingleUniFiAPI(
 		return nil, err
 	}
 
+	l2Pub, hasL2Pub := e.publisher.(L2InventoryPublisher)
+	collectVLANs := hasL2Pub && l2Pub != nil && shouldCollectUniFiVLANs(job) && len(devices) > 0
+	var siteNetworks []UniFiNetwork
+	if collectVLANs {
+		networks, netErr := e.fetchUniFiNetworksForSite(ctx, client, headers, apiConfig, site)
+		if netErr != nil {
+			if isUniFiEndpointUnsupported(netErr) {
+				e.logger.Debug().
+					Str("job_id", job.ID).
+					Str("api_name", apiConfig.Name).
+					Str("site_name", site.Name).
+					Err(netErr).
+					Msg("UniFi networks endpoint unsupported; skipping VLAN snapshot collection")
+			} else {
+				e.logger.Warn().
+					Str("job_id", job.ID).
+					Str("api_name", apiConfig.Name).
+					Str("site_name", site.Name).
+					Err(netErr).
+					Msg("Failed to fetch UniFi site networks; continuing without VLAN snapshots")
+			}
+		} else {
+			siteNetworks = networks
+		}
+	}
+
 	siteClients, err := e.fetchUniFiClientsForSite(ctx, client, headers, apiConfig, site)
 	if err != nil {
 		e.logger.Warn().
@@ -289,6 +315,17 @@ func (e *DiscoveryEngine) querySingleUniFiAPI(
 			portLinks := e.processPortTable(job, device, deviceID, details, deviceCache, apiConfig, site)
 			links = append(links, portLinks...)
 			portCount += len(portLinks)
+		}
+
+		if collectVLANs && len(siteNetworks) > 0 && isUniFiVLANDevice(device, details) {
+			vlans := buildUniFiVLANEntries(siteNetworks, details)
+			if len(vlans) > 0 {
+				vlanDeviceUID := e.lookupLocalDeviceID(job, device.IPAddress)
+				if vlanDeviceUID == "" {
+					vlanDeviceUID = deviceID
+				}
+				e.publishUniFiVLANSnapshot(ctx, job, l2Pub, vlanDeviceUID, device.IPAddress, vlans)
+			}
 		}
 
 		// Process uplink information

@@ -148,19 +148,7 @@ func (e *DiscoveryEngine) processSwitchInterfaces(
 	return interfaces
 }
 
-func (*DiscoveryEngine) addPoEMetadata(metadata map[string]string, port *struct {
-	Idx          int    `json:"idx"`
-	State        string `json:"state"`
-	Connector    string `json:"connector"`
-	MaxSpeedMbps int    `json:"maxSpeedMbps"`
-	SpeedMbps    int    `json:"speedMbps"`
-	PoE          struct {
-		Standard string `json:"standard"`
-		Type     int    `json:"type"`
-		Enabled  bool   `json:"enabled"`
-		State    string `json:"state"`
-	} `json:"poe,omitempty"`
-}) {
+func (*DiscoveryEngine) addPoEMetadata(metadata map[string]string, port *UniFiInterfacePort) {
 	if port.PoE.Enabled || port.PoE.Standard != "" {
 		metadata["poe_standard"] = port.PoE.Standard
 		metadata["poe_type"] = fmt.Sprintf("%d", port.PoE.Type)

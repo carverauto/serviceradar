@@ -111,7 +111,7 @@ func extractTopLevelJSONKeys(body []byte) []string {
 	return keys
 }
 
-func legacyUniFiStatDeviceURL(apiConfig UniFiAPIConfig, site UniFiSite) (string, error) {
+func legacyUniFiSiteURL(apiConfig UniFiAPIConfig, site UniFiSite, suffix string) (string, error) {
 	siteRef := strings.TrimSpace(site.InternalReference)
 	if siteRef == "" {
 		return "", fmt.Errorf("%w: site %s", ErrUniFiLegacySiteRefMissing, site.Name)
@@ -124,9 +124,13 @@ func legacyUniFiStatDeviceURL(apiConfig UniFiAPIConfig, site UniFiSite) (string,
 	return strings.Replace(
 		apiConfig.BaseURL,
 		"/integration/v1",
-		fmt.Sprintf("/api/s/%s/stat/device", siteRef),
+		fmt.Sprintf("/api/s/%s/%s", siteRef, suffix),
 		1,
 	), nil
+}
+
+func legacyUniFiStatDeviceURL(apiConfig UniFiAPIConfig, site UniFiSite) (string, error) {
+	return legacyUniFiSiteURL(apiConfig, site, "stat/device")
 }
 
 func (e *DiscoveryEngine) fetchLegacyUniFiDeviceDetailsForSite(
