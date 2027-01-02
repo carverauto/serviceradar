@@ -97,7 +97,7 @@ The system SHALL guard configuration mutations with a 3-Stage Extrinsic Pre-Flig
 #### Scenario: TOCTOU re-verification catches stale pre-flight before device mutation
 - **GIVEN** a change that passed `impact_review` pre-flight 15 minutes earlier (exceeding the 300-second freshness TTL)
 - **WHEN** the operator triggers final deployment
-- **THEN** `AshStateMachine` executes a `pre_commit_gate` Stage 1–3 re-check before dispatching to `serviceradar-ncm-chasm` and aborts dispatch if any critical dependency has degraded in the interim
+- **THEN** `AshStateMachine` executes a `pre_commit_gate` Stage 1-3 re-check before dispatching to `serviceradar-ncm-chasm` and aborts dispatch if any critical dependency has degraded in the interim
 
 #### Scenario: Guided 3-Step External Dependency Rule Wizard validates rule live before activation
 - **GIVEN** an operator authoring a new external dependency rule in the 3-step wizard (Scope & Trigger -> Wasm Probe & `CredentialBrokerGrant` Binding -> Edge Dry-Run Test & Review)

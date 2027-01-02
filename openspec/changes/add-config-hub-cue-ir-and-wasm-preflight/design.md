@@ -35,12 +35,12 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
   - Sub-millisecond local IPC and automatic 1:1 horizontal scaling with `core-elx` replicas.
   - Total BEAM crash isolation: if an untrusted or malformed CUE pack panics or exceeds memory limits, OTP kills and restarts the single worker process without affecting `core-elx`.
 - **Alternatives Considered**:
-  - *Clean-room Rust CUE NIF*: Rejected — CUE's lattice/unification semantics are complex and actively evolving; reimplementing them in Rust carries extreme correctness and maintenance risk.
-  - *Separate Kubernetes Go sidecar container (`ncm-cue-engine`)*: Rejected — adds an extra OCI image, sidecar lifecycle, probes, and Helm complexity for a purely CPU-bound pure function that only `core-elx` invokes.
-  - *Go `GOOS=wasip1 GOARCH=wasm` inside Rustler `wasmtime` NIF*: Rejected — `cuelang.org/go` is reflection- and allocation-heavy, incurring substantial WASI memory/GC overhead compared to a native Go binary with no operational upside over an OTP-supervised local helper.
-  - *Embedding inside `datasvc`*: Rejected — couples NCM policy/config gating to `datasvc` availability and introduces network RPC hops.
+  - *Clean-room Rust CUE NIF*: Rejected - CUE's lattice/unification semantics are complex and actively evolving; reimplementing them in Rust carries extreme correctness and maintenance risk.
+  - *Separate Kubernetes Go sidecar container (`ncm-cue-engine`)*: Rejected - adds an extra OCI image, sidecar lifecycle, probes, and Helm complexity for a purely CPU-bound pure function that only `core-elx` invokes.
+  - *Go `GOOS=wasip1 GOARCH=wasm` inside Rustler `wasmtime` NIF*: Rejected - `cuelang.org/go` is reflection- and allocation-heavy, incurring substantial WASI memory/GC overhead compared to a native Go binary with no operational upside over an OTP-supervised local helper.
+  - *Embedding inside `datasvc`*: Rejected - couples NCM policy/config gating to `datasvc` availability and introduces network RPC hops.
 
-### Decision 2: 2-Stage Parsing — Universal Rust `ConfigNode` AST + CUE Vendor Projection Packs
+### Decision 2: 2-Stage Parsing - Universal Rust `ConfigNode` AST + CUE Vendor Projection Packs
 - **Choice**: Refactor `rust/network-config-downparser` into 5 reusable syntax front-ends (`indent`, `brace`, `set`, `xml`, `json_ietf`) emitting a uniform `ConfigNode { path, tag, attrs, line_span, children, raw }` AST, while preserving existing `ServiceRadar.NetworkConfig.Native` NIF exports (`parse_config`, `diff_configs`, `evaluate_compliance`, YANG helpers) so existing callers continue functioning identically.
 - **CUE Vendor Projection Packs**: Stored in `platform.ncm_cue_packs` and distributable as ed25519-signed `.srpack` Solution Packs (`UploadSignature`). Each pack is pure data (`.cue` files + `manifest.json`) declaring:
   1. `syntax_family`: one of `indent | brace | set | xml | json_ietf`.
@@ -62,7 +62,7 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
 ### Decision 4: TOCTOU-Safe Dual-Run Pre-Flight Gate Integrated into `AshStateMachine`
 - **Choice**: Extend the NCM change execution workflow (`AshStateMachine` + `AshOban`) with explicit pre-flight states:
   - `impact_review`: runs CUE unification (Stage 1), Atlas/CNPG/StarRocks graph & telemetry check (Stage 2), and Wasm edge probes (Stage 3), persisting a `ncm_preflight_runs` record (`phase: :impact_review`).
-  - `pre_commit_gate`: immediately before dispatching the device mutation to `serviceradar-ncm-chasm`, re-runs Stage 1–3 if the previous run is older than the configurable freshness TTL (default `300s`) or if external inputs/target revision changed (`phase: :pre_commit_gate`), closing the TOCTOU window.
+  - `pre_commit_gate`: immediately before dispatching the device mutation to `serviceradar-ncm-chasm`, re-runs Stage 1-3 if the previous run is older than the configurable freshness TTL (default `300s`) or if external inputs/target revision changed (`phase: :pre_commit_gate`), closing the TOCTOU window.
   - **Hard Lock**: Any `critical` Stage 2 or Stage 3 failure hard-locks the **Approve & Deploy** transition. Break-glass override requires an explicit RBAC permission (`ncm.preflight.override`), a mandatory written justification, and an immutable `AshPaperTrail` + OCSF audit event.
 
 ### Decision 5: Config-Aware CVE Correlation (Tier 1 / 2 / 3)
