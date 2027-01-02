@@ -749,5 +749,5 @@ function TryFiPetMapDashboard() {
   )
 }
 
-export const mountDashboard = mountReactDashboard(TryFiPetMapDashboard, {waitForReady: true})
+export const mountDashboard = mountReactDashboard(TryFiPetMapDashboard)
 export default mountDashboard

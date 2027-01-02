@@ -11752,7 +11752,7 @@ function jh() {
     }
   );
 }
-const qh = fh(jh, { waitForReady: !0 });
+const qh = fh(jh);
 export {
   qh as default,
   qh as mountDashboard
