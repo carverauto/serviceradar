@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "warning",
+    "title": "Asterisk PBX SIP RTT latency is degraded"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a warning alert when Asterisk SIP RTT latency crosses the configured warning threshold.",
+  "event": {
+    "log_name": "alert.asterisk_pbx_monitoring.asterisk_sip_degraded",
+    "message": "Asterisk PBX SIP RTT latency is degraded"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "asterisk-sip-signaling-health",
+      "to_status": "degraded"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "asterisk-sip-signaling-health",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "asterisk_sip_degraded",
+  "priority": 20,
+  "renotify_seconds": 21600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

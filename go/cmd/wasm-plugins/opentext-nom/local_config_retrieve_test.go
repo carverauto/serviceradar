@@ -108,8 +108,8 @@ func TestLocalHostRunsConfigRetrieveAndStagesArtifact(t *testing.T) {
 	if string(body) != syntheticIOS {
 		t.Fatalf("staged body = %q", body)
 	}
-	if !strings.HasPrefix(artifact.ObjectKey, "opentext-nom/running-config/1001/") {
-		t.Fatalf("object key = %q", artifact.ObjectKey)
+	if !strings.HasPrefix(artifact.ObjectKey, "ncm-config/running/") {
+		t.Fatalf("object key = %q, want ncm-config/running/<32-hex>", artifact.ObjectKey)
 	}
 
 	next, err := sdk.RunLocalHost(sdk.LocalHostOptions{
@@ -125,28 +125,34 @@ func TestLocalHostRunsConfigRetrieveAndStagesArtifact(t *testing.T) {
 		t.Fatal("earlier result lost its own staged object")
 	}
 
-	var result struct {
-		Status  string `json:"status"`
-		Details string `json:"details"`
-	}
+	var result sdk.Result
 	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status != "OK" {
+	if result.Status != sdk.StatusOK {
 		t.Fatalf("result status = %q: %s", result.Status, capture.ResultJSON)
+	}
+	if result.Labels["kind"] != sdk.NcmConfigResultKind || result.Labels["schema"] != sdk.NcmConfigBatchSchemaV1 {
+		t.Fatalf("labels = %#v", result.Labels)
 	}
 	if strings.Contains(result.Details, "GigabitEthernet0/1") {
 		t.Fatal("running-config body leaked into result details")
 	}
-	var details map[string]any
-	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+	var batch sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
 		t.Fatal(err)
 	}
-	meta, ok := details["artifact"].(map[string]any)
-	if !ok || meta["object_key"] != artifact.ObjectKey || meta["sha256"] != artifact.SHA256 {
-		t.Fatalf("details artifact = %#v, capture = %#v", details["artifact"], artifact)
+	if !batch.Complete || len(batch.Entries) != 1 {
+		t.Fatalf("batch = %#v", batch)
 	}
-	if details["device_uid"] != "sr:host01.example.com" {
-		t.Fatalf("device_uid = %#v", details["device_uid"])
+	entry := batch.Entries[0]
+	if entry.Artifact.ObjectKey != artifact.ObjectKey || entry.Artifact.SHA256 != artifact.SHA256 {
+		t.Fatalf("entry artifact = %#v, capture = %#v", entry.Artifact, artifact)
+	}
+	if entry.DeviceUID != "sr:host01.example.com" || entry.ExternalRevisionID != "2002" || !entry.SecretsMasked {
+		t.Fatalf("entry = %#v", entry)
+	}
+	if entry.RetrievedAt != "2026-01-01T00:00:00Z" {
+		t.Fatalf("retrieved_at = %q", entry.RetrievedAt)
 	}
 }

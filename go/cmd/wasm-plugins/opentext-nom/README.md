@@ -10,20 +10,23 @@ The implementation follows the approved ServiceRadar OpenSpec change
 `add-external-inventory-wasm-plugin-contract` and the linked NCO change
 `source-nac-opentext-network-automation-inventory-from-serviceradar`.
 
+The plugin also imports stored configurations into ServiceRadar NCM. See
+[Stored config retrieval](docs/configuration.md#stored-config-retrieval) for
+device selection, scheduled sync, masking and restore restrictions.
+
 ## Security Boundary
 
 - The plugin can execute only fixed, read-only OpenText Network Automation
   commands: `list device` for inventory, `list config` then
-  `show config -mask` for the `opentext-nom.config.retrieve` action, and
+  `show config` as needed for retrieval and sync, and
   `show configlet` for the `opentext-nom.interface.check` schedule. Operators
   cannot choose the command. The plugin reads configs NA already stored and
   never opens a device session.
 - Interface config checks return verdicts only (compliant, non-compliant or
   unknown, plus the missing patterns); the interface configuration text is not
   placed in results. See [docs/configuration.md](docs/configuration.md).
-- A retrieved config is masked by NA (passwords and SNMP communities become
-  `xxx`) and staged only as a plugin artifact. It is never written into the
-  result details, because status details are readable by viewers.
+- Configuration text stays in staged artifacts because viewers can read
+  result details. The result carries metadata and artifact references.
 - Query parameters are validated against a strict allowlist.
 - Username and password are injected into the OAuth form by the ServiceRadar
   agent host and are never exposed to Wasm.
@@ -72,10 +75,8 @@ injection, rejects redirects and mismatched endpoints, and prints only the
 submitted plugin result. It does not grant package approval or production
 authorization.
 
-The `opentext-nom.config.retrieve` action stages the NA-stored config as an
-artifact, so it also needs a directory for the local host to write it to. Keep
-it outside the repository: the file holds the device's full configuration, and
-NA masking does not cover everything.
+For local retrieval and sync, give the host a private artifact directory
+outside the repository. Staged configurations can contain device secrets.
 
 ```dotenv
 SERVICERADAR_PLUGIN_ACTION_FILE=/path/outside/repo/retrieve.json
@@ -86,8 +87,7 @@ SERVICERADAR_LOCAL_ARTIFACT_DIR=/path/outside/repo/artifacts
 {"action_id":"opentext-nom.config.retrieve","input_values":{"device_id":"<NA device ID>","device_uid":"sr:<device uid>"}}
 ```
 
-The run prints the result JSON (which carries only the artifact reference) and
-reports each staged artifact's path on stderr.
+The run prints the result JSON and reports each staged artifact's path on stderr.
 
 ## Configuration
 
@@ -112,10 +112,6 @@ The default query is:
 Operators may configure up to eight query sets using the allowlisted network automation list
 filters in `config.schema.json`. The plugin always owns `command=list device`,
 `startid`, and `limitcount`; those values cannot be supplied by an operator.
-The config retrieve action sends `list config` with the device ID, picks the
-newest `configuration` revision by `createDate` (NA lists oldest first), then
-sends `show config` with that revision's ID and the `mask` flag. A valueless
-CLI flag such as `mask` is sent as an empty string.
 
 ## Supply Chain
 

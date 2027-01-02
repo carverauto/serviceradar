@@ -34,6 +34,7 @@ var allowedCapabilities = []string{
 	"submit_result",
 	"emit_telemetry",
 	"http_request",
+	CapabilityGRPCRequest,
 	"websocket_connect",
 	"websocket_send",
 	"websocket_recv",
@@ -50,6 +51,7 @@ var allowedCapabilities = []string{
 	"producer-schedule:v1",
 	"action-result-ingest:v1",
 	"action-only:v1",
+	CapabilityNcmConfigIngestV1,
 }
 
 // Limits mirror @max_signal_ref_length and @max_signal_path_length.

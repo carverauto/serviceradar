@@ -72,6 +72,14 @@ Core installs this pack from its pack files at startup, through the same reconci
 | `storage.archive_credential_and_usage_health` | `storage-archive-credential-health` | Verifies that `:local_and_archive` deployments have active `:writer` (`:uploader`), `:reader`, and `:retention` credentials in `platform.network_credential_secrets` and that the newest `StorageUsageDailyReport` is not stale (`> 36h` default). |
 | `camera.continuous_recording_silence` | `camera-continuous-recording-silence` | Verifies that every enabled `continuous` `CameraRecordingPolicy` (when not operator-suspended) has sealed at least one non-quarantined `RecordingCatalogEntry` block within `silence_window_minutes` (default `15`). |
 
+### Asterisk PBX Monitoring
+
+Install **Asterisk PBX Monitoring** from the offline Catalog Gallery on demand. Assign the `asterisk` Wasm plugin to an agent that can reach the PBX. Follow [Stage and approve dashboard packages](#stage-and-approve-dashboard-packages) for the required SDK dashboard. The authored overview is included in the same installation.
+
+By default, the dashboard shows one hour of data across all hosts and checks. Changing filters requires `analytics.manage_queries`. Host and time range apply to all panels. The check filter applies to probes and SIP RTT only. Each query returns up to 200 of the newest samples.
+
+The ARI card sums the latest readings per host in the selected range. The availability check uses the lowest reading across all PBXs in the last 15 minutes, so a recovered PBX can still affect the verdict until that reading leaves the window.
+
 ---
 
 ## Solution Pack Format (`pack_format_version: 1`)
@@ -205,7 +213,7 @@ serviceradar pack build ./packs/example-http-health \
   -o ./dist/example-http-health-0.1.0.srpack
 ```
 
-Recomputes `manifest.files` SHA-256 digests (`--refresh-files`, optionally persisting back to disk with `--write-manifest`), validates the tree, and emits a byte-for-byte deterministic `tar.zst` archive.
+Either `--refresh-files` or `--write-manifest` recomputes the SHA-256 digests and writes them to the source `manifest.json` before validation. The build validates the tree and emits a byte-for-byte deterministic `tar.zst` archive.
 
 ### 3. Generate an ed25519 signing keypair
 

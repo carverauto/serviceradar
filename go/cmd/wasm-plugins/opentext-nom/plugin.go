@@ -2,8 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"fmt"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
@@ -14,7 +13,8 @@ func runPlugin() error {
 		return submitPluginError(err)
 	}
 
-	if loadRuntimeActionID() == interfaceCheckActionID {
+	actionID := loadRuntimeActionID()
+	if actionID == interfaceCheckActionID {
 		run, err := parseConfigCheckRun(loadRawConfigMap())
 		if err != nil {
 			return submitPluginError(err)
@@ -22,7 +22,11 @@ func runPlugin() error {
 		return runConfigCheck(cfg, run)
 	}
 
-	if loadRuntimeActionID() == configRetrieveActionID {
+	if actionID == configSyncActionID {
+		return runConfigSyncAction(cfg)
+	}
+
+	if actionID == configRetrieveActionID {
 		return runConfigRetrieve(cfg)
 	}
 
@@ -39,67 +43,77 @@ func runPlugin() error {
 }
 
 func runConfigRetrieve(cfg Config) error {
-	devices, err := runtimeRetrieveDevices(loadRawConfigMap())
+	raw := loadRawConfigMap()
+	devices, err := runtimeRetrieveDevices(raw)
+	if err != nil {
+		return submitPluginError(err)
+	}
+	opts, err := parseConfigRetrieveOptions(raw)
 	if err != nil {
 		return submitPluginError(err)
 	}
 	collector := NewCollector(SDKHTTPDoer{})
-	configs := make([]RunningConfig, 0, len(devices))
+	retrievedByDevice := make([][]StoredConfig, 0, len(devices))
+	remainingBytes := maxRetrieveBatchBytes
 	for _, device := range devices {
-		config, err := collector.RetrieveRunningConfig(context.Background(), cfg, device.DeviceID, device.DeviceUID)
+		retrieved, nextRemaining, err := collector.retrieveDeviceConfigsBounded(
+			context.Background(),
+			cfg,
+			device.DeviceID,
+			device.DeviceUID,
+			opts,
+			device.VendorSyntax(),
+			remainingBytes,
+		)
 		if err != nil {
-			// Retrieve the whole bounded batch before opening any artifact stream.
+			for i := range retrievedByDevice {
+				clearStoredConfigBodies(retrievedByDevice[i])
+			}
 			return submitPluginError(err)
 		}
-		configs = append(configs, config)
+		remainingBytes = nextRemaining
+		retrievedByDevice = append(retrievedByDevice, retrieved)
 	}
 
-	results := make([]*sdk.Result, 0, len(configs))
+	batch := sdk.NewNcmConfigBatch()
+	coverage := sdk.NcmConfigCoverage{TargetsDelivered: len(devices)}
 	var stageError error
-	for i := range configs {
-		artifact, err := stageRunningConfigArtifact(configs[i])
-		configs[i].Body = ""
-		if err != nil || artifact == nil || artifact.ObjectKey == "" {
-			stageError = runError("opentext_nom_config_artifact_failed")
-			break
+stageLoop:
+	for deviceIdx := range retrievedByDevice {
+		for configIdx := range retrievedByDevice[deviceIdx] {
+			entry, err := stageStoredConfig(retrievedByDevice[deviceIdx][configIdx])
+			retrievedByDevice[deviceIdx][configIdx].Body = ""
+			if err != nil || entry.Artifact.ObjectKey == "" {
+				stageError = runError("opentext_nom_config_artifact_failed")
+				batch.MarkIncomplete()
+				coverage.TargetsFailed++
+				coverage.TargetsSkipped += len(retrievedByDevice) - deviceIdx - 1
+				for rest := deviceIdx; rest < len(retrievedByDevice); rest++ {
+					clearStoredConfigBodies(retrievedByDevice[rest])
+				}
+				break stageLoop
+			}
+			batch.AddEntry(entry)
 		}
-		results = append(results, buildConfigRetrieveResult(configs[i], artifact))
+		coverage.TargetsSynced++
 	}
-	result := buildConfigRetrieveBatchResult(results, stageError)
+	batch.WithCoverage(coverage)
+
+	summary := fmt.Sprintf("OpenText NOM configs retrieved: %d entries across %d devices", len(batch.Entries), coverage.TargetsSynced)
+	result := buildNcmBatchResult(batch, stageError, summary)
 	return sdk.Execute(func() (*sdk.Result, error) { return result, nil })
 }
 
-func stageRunningConfigArtifact(cfg RunningConfig) (*sdk.ArtifactCommitResponse, error) {
-	var attempt [16]byte
-	if _, err := rand.Read(attempt[:]); err != nil {
-		return nil, runError("opentext_nom_config_artifact_failed")
-	}
-	stream, err := sdk.OpenArtifactStream(sdk.ArtifactOpenRequest{
-		ObjectKey:   "opentext-nom/running-config/" + cfg.DeviceID + "/" + hex.EncodeToString(attempt[:]),
-		ContentType: "text/plain",
-		SHA256:      cfg.Hash,
-		SizeBytes:   int64(len(cfg.Body)),
-		Attributes: map[string]string{
-			"kind":       "running_config",
-			"device_uid": cfg.DeviceUID,
-		},
-	})
+func runConfigSyncAction(cfg Config) error {
+	run, err := parseConfigSyncRun(loadRawConfigMap())
 	if err != nil {
-		return nil, err
+		return submitPluginError(err)
 	}
-	if _, err := stream.Write([]byte(cfg.Body)); err != nil {
-		_ = stream.Abort()
-		return nil, err
-	}
-	committed, err := stream.Commit(sdk.ArtifactCommitRequest{
-		SHA256:    cfg.Hash,
-		SizeBytes: int64(len(cfg.Body)),
-	})
+	result, err := NewCollector(SDKHTTPDoer{}).runConfigSync(context.Background(), cfg, run)
 	if err != nil {
-		_ = stream.Abort()
-		return nil, err
+		return submitPluginError(err)
 	}
-	return committed, nil
+	return sdk.Execute(func() (*sdk.Result, error) { return result, nil })
 }
 
 func submitPluginError(err error) error {

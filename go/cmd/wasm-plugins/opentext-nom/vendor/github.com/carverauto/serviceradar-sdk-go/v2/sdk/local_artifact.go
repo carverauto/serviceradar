@@ -32,9 +32,13 @@ type LocalHostArtifact struct {
 }
 
 type localArtifacts struct {
-	next      uint32
-	open      map[uint32]*localArtifactStream
-	committed []LocalHostArtifact
+	next       uint32
+	open       map[uint32]*localArtifactStream
+	committed  []LocalHostArtifact
+	openCount  int
+	abortCount int
+	onWrite    func(index int64, meta ArtifactWriteMetadata, payload []byte) int32
+	onCommit   func(req ArtifactCommitRequest) int32
 }
 
 type localArtifactStream struct {
@@ -48,6 +52,11 @@ type localArtifactStream struct {
 // artifactOpen mirrors the agent host: the object key, digest and size are
 // validated up front and the body is staged in a temporary file.
 func (h *localHostExecution) artifactOpen(encoded []byte) int32 {
+	if h != nil {
+		h.mu.Lock()
+		h.artifacts.openCount++
+		h.mu.Unlock()
+	}
 	if h == nil || strings.TrimSpace(h.artifactDir) == "" {
 		return hostErrNotFound
 	}
@@ -127,6 +136,11 @@ func (h *localHostExecution) artifactWrite(handle uint32, meta, payload []byte) 
 	if metadata.Index > 0 && metadata.Index != stream.nextIndex {
 		return hostErrInvalid
 	}
+	if h.artifacts.onWrite != nil {
+		if code := h.artifacts.onWrite(stream.nextIndex, metadata, payload); code != hostErrOK {
+			return code
+		}
+	}
 	if _, err := stream.file.Write(payload); err != nil {
 		return hostErrInternal
 	}
@@ -152,6 +166,11 @@ func (h *localHostExecution) artifactCommit(handle uint32, encoded, responseBuf 
 	stream := h.artifacts.open[handle]
 	if stream == nil {
 		return hostErrBadHandle
+	}
+	if h.artifacts.onCommit != nil {
+		if code := h.artifacts.onCommit(request); code != hostErrOK {
+			return code
+		}
 	}
 	delete(h.artifacts.open, handle)
 
@@ -223,6 +242,7 @@ func (h *localHostExecution) artifactAbort(handle uint32) int32 {
 		return hostErrBadHandle
 	}
 	delete(h.artifacts.open, handle)
+	h.artifacts.abortCount++
 	stream.discard()
 	return hostErrOK
 }

@@ -13,8 +13,21 @@ import (
 const maxRetrieveDevices = 32
 
 type RetrieveDevice struct {
-	DeviceID  string `json:"device_id"`
-	DeviceUID string `json:"device_uid"`
+	DeviceID   string `json:"device_id"`
+	DeviceUID  string `json:"device_uid"`
+	DriverName string `json:"driver_name,omitempty"`
+	Vendor     string `json:"vendor,omitempty"`
+	Model      string `json:"model,omitempty"`
+	OS         string `json:"os,omitempty"`
+}
+
+func (d RetrieveDevice) VendorSyntax() string {
+	return mapVendorSyntax(naDeviceMeta{
+		Driver: d.DriverName,
+		Vendor: d.Vendor,
+		Model:  d.Model,
+		OS:     d.OS,
+	})
 }
 
 func runtimeRetrieveDevices(raw map[string]json.RawMessage) ([]RetrieveDevice, error) {
@@ -41,8 +54,7 @@ func runtimeRetrieveDevices(raw map[string]json.RawMessage) ([]RetrieveDevice, e
 			return nil, runError("opentext_nom_devices_invalid")
 		}
 	} else {
-		id, uid := deviceIdentityFromRaw(raw)
-		devices = []RetrieveDevice{{DeviceID: id, DeviceUID: uid}}
+		devices = []RetrieveDevice{singleRetrieveDeviceFromRaw(raw)}
 	}
 	if len(devices) == 0 || len(devices) > maxRetrieveDevices {
 		return nil, runError("opentext_nom_devices_invalid")
@@ -137,6 +149,9 @@ func runtimeConfigPayload(raw map[string]json.RawMessage) ([]byte, error) {
 	for _, key := range checkOnlyConfigKeys {
 		delete(raw, key)
 	}
+	for _, key := range ncmOnlyConfigKeys {
+		delete(raw, key)
+	}
 
 	return json.Marshal(raw)
 }
@@ -160,10 +175,19 @@ func loadRuntimeActionID() string {
 }
 
 func deviceIdentityFromRaw(raw map[string]json.RawMessage) (deviceID, deviceUID string) {
+	device := singleRetrieveDeviceFromRaw(raw)
+	return device.DeviceID, device.DeviceUID
+}
+
+func singleRetrieveDeviceFromRaw(raw map[string]json.RawMessage) RetrieveDevice {
 	if raw == nil {
-		return "", ""
+		return RetrieveDevice{}
 	}
-	var targetUID string
+	var (
+		device    RetrieveDevice
+		targetUID string
+		target    map[string]any
+	)
 	if invocationJSON, ok := raw["action_invocation"]; ok && len(bytes.TrimSpace(invocationJSON)) > 0 {
 		var invocation struct {
 			ActionID    string           `json:"action_id"`
@@ -171,24 +195,55 @@ func deviceIdentityFromRaw(raw map[string]json.RawMessage) (deviceID, deviceUID 
 			Targets     []map[string]any `json:"targets"`
 		}
 		if err := json.Unmarshal(invocationJSON, &invocation); err == nil {
-			deviceID = stringFromAny(invocation.InputValues["device_id"])
-			deviceUID = stringFromAny(invocation.InputValues["device_uid"])
+			device.DeviceID = stringFromAny(invocation.InputValues["device_id"])
+			device.DeviceUID = stringFromAny(invocation.InputValues["device_uid"])
+			device.DriverName = stringFromAny(invocation.InputValues["driver_name"])
+			device.Vendor = stringFromAny(invocation.InputValues["vendor"])
+			device.Model = stringFromAny(invocation.InputValues["model"])
+			device.OS = stringFromAny(invocation.InputValues["os"])
 			if len(invocation.Targets) > 0 {
-				targetUID = stringFromAny(invocation.Targets[0]["device_uid"])
+				target = invocation.Targets[0]
+				targetUID = stringFromAny(target["device_uid"])
 			}
 		}
 	}
-	// Per-invocation input wins over the configured default.
-	if deviceID == "" {
-		deviceID = stringFromRaw(raw, "device_id")
+	if device.DeviceID == "" {
+		device.DeviceID = stringFromRaw(raw, "device_id")
 	}
-	if deviceUID == "" {
-		deviceUID = stringFromRaw(raw, "device_uid")
+	if device.DeviceUID == "" {
+		device.DeviceUID = stringFromRaw(raw, "device_uid")
 	}
-	if deviceUID == "" {
-		deviceUID = targetUID
+	if device.DeviceUID == "" {
+		device.DeviceUID = targetUID
 	}
-	return deviceID, deviceUID
+	if device.DriverName == "" {
+		device.DriverName = stringFromRaw(raw, "driver_name")
+	}
+	if device.Vendor == "" {
+		device.Vendor = stringFromRaw(raw, "vendor")
+	}
+	if device.Model == "" {
+		device.Model = stringFromRaw(raw, "model")
+	}
+	if device.OS == "" {
+		device.OS = stringFromRaw(raw, "os")
+	}
+	if target != nil {
+		meta := deviceMetaFromItem(target)
+		if device.DriverName == "" {
+			device.DriverName = meta.Driver
+		}
+		if device.Vendor == "" {
+			device.Vendor = meta.Vendor
+		}
+		if device.Model == "" {
+			device.Model = meta.Model
+		}
+		if device.OS == "" {
+			device.OS = meta.OS
+		}
+	}
+	return device
 }
 
 func loadRawConfigMap() map[string]json.RawMessage {

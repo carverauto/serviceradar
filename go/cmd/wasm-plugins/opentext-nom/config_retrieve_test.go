@@ -120,12 +120,20 @@ func TestRetrieveRunningConfigRequiresDeviceUID(t *testing.T) {
 }
 
 func TestRetrieveRunningConfigDoesNotEmitInterfaceFacts(t *testing.T) {
-	result := buildConfigRetrieveResult(RunningConfig{
-		DeviceID:  "71061",
-		DeviceUID: "sr:host01.example.com",
-		Body:      syntheticIOS,
-		Hash:      "abc",
-	}, nil)
+	batch := sdk.NewNcmConfigBatch()
+	batch.AddEntry(sdk.NcmConfigEntry{
+		DeviceUID:          "sr:host01.example.com",
+		ConfigKind:         sdk.NcmConfigKindRunning,
+		ConfigFormat:       sdk.NcmConfigFormatCLIText,
+		ExternalRevisionID: "5007",
+		SecretsMasked:      true,
+		Artifact: sdk.NcmConfigArtifact{
+			ObjectKey: "ncm-config/running/0123456789abcdef0123456789abcdef",
+			SHA256:    strings.Repeat("a", 64),
+			SizeBytes: int64(len(syntheticIOS)),
+		},
+	})
+	result := buildNcmBatchResult(batch, nil, "OpenText NOM configs retrieved")
 	if result == nil {
 		t.Fatal("nil result")
 	}
@@ -177,31 +185,127 @@ func TestDecodeRunningConfigBodyUnwrapsAutomationEnvelope(t *testing.T) {
 }
 
 func TestConfigRetrieveResultCarriesArtifactNotBody(t *testing.T) {
-	result := buildConfigRetrieveResult(RunningConfig{
-		DeviceID:  "71061",
-		DeviceUID: "sr:host01.example.com",
-		Body:      syntheticIOS,
-		Hash:      "abc",
-	}, &sdk.ArtifactCommitResponse{
-		ObjectKey:   "agent-artifacts/agent-01/assign-01/opentext-nom/running-config/71061",
-		ContentType: "text/plain",
-		SHA256:      "abc",
-		SizeBytes:   int64(len(syntheticIOS)),
+	digest := strings.Repeat("b", 64)
+	batch := sdk.NewNcmConfigBatch()
+	batch.AddEntry(sdk.NcmConfigEntry{
+		DeviceUID:          "sr:host01.example.com",
+		ConfigKind:         sdk.NcmConfigKindRunning,
+		ConfigFormat:       sdk.NcmConfigFormatCLIText,
+		VendorSyntax:       "cisco_ios",
+		RetrievedAt:        "2026-02-02T03:04:05Z",
+		ExternalRevisionID: "5007",
+		SecretsMasked:      true,
+		Artifact: sdk.NcmConfigArtifact{
+			ObjectKey:   "ncm-config/running/0123456789abcdef0123456789abcdef",
+			ContentType: "text/plain",
+			SHA256:      digest,
+			SizeBytes:   int64(len(syntheticIOS)),
+		},
 	})
+	result := buildNcmBatchResult(batch, nil, "OpenText NOM configs retrieved")
 
-	var details map[string]any
-	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+	if result.Labels["kind"] != sdk.NcmConfigResultKind || result.Labels["schema"] != sdk.NcmConfigBatchSchemaV1 {
+		t.Fatalf("labels = %#v, want ncm_config_batch + %s", result.Labels, sdk.NcmConfigBatchSchemaV1)
+	}
+	var decoded sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(result.Details), &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if _, exists := details["body"]; exists {
-		t.Fatal("running-config body must not be embedded in status details")
+	if decoded.Schema != sdk.NcmConfigBatchSchemaV1 || !decoded.Complete || len(decoded.Entries) != 1 {
+		t.Fatalf("decoded batch = %#v", decoded)
 	}
-	if strings.Contains(result.Details, "GigabitEthernet0/1") {
-		t.Fatal("running-config content leaked into status details")
+	if strings.Contains(result.Details, "GigabitEthernet0/1") || strings.Contains(result.Details, `"body"`) {
+		t.Fatal("config content leaked into status details")
 	}
-	artifact, ok := details["artifact"].(map[string]any)
-	if !ok || artifact["object_key"] == "" || artifact["sha256"] != "abc" {
-		t.Fatalf("artifact reference = %#v", details["artifact"])
+	entry := decoded.Entries[0]
+	if entry.Artifact.ObjectKey == "" || entry.Artifact.SHA256 != digest || entry.ExternalRevisionID != "5007" || entry.VendorSyntax != "cisco_ios" {
+		t.Fatalf("entry = %#v", entry)
+	}
+}
+
+func TestRetrieveDeviceConfigsSupportsStartupAndUnmaskedMode(t *testing.T) {
+	const mixedList = `[
+	  {"deviceDataID":5001,"deviceID":71061,"blockType":"configuration","createDate":"2026-01-02T03:04:05.000Z[UTC]"},
+	  {"deviceDataID":5002,"deviceID":71061,"blockType":"Startup Configuration","createDate":"2026-01-02T03:05:00.000Z[UTC]"},
+	  {"deviceDataID":5008,"deviceID":71061,"blockType":"startup-config","createDate":"2026-02-03T04:05:06.000Z[UTC]"},
+	  {"deviceDataID":5007,"deviceID":71061,"blockType":"configuration","createDate":"2026-02-02T03:04:05.000Z[UTC]"},
+	  {"deviceDataID":5009,"deviceID":71061,"blockType":"diagnostic","createDate":"2026-03-01T00:00:00.000Z[UTC]"}
+	]`
+	httpClient := &fakeHTTPDoer{
+		responses: []HTTPResponse{
+			{Status: 200, Body: []byte(mixedList)},
+			{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticIOS) + `}`)},
+			{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticIOS) + `}`)},
+		},
+	}
+	collector := &Collector{HTTP: httpClient, Now: func() time.Time { return time.Unix(1, 0).UTC() }, Sleep: sleepWithContext}
+	cfg := mustValidConfig(t)
+
+	got, err := collector.RetrieveDeviceConfigs(
+		context.Background(),
+		cfg,
+		"71061",
+		"sr:host01.example.net",
+		configRetrieveOptions{
+			ConfigKinds: []sdk.NcmConfigKind{sdk.NcmConfigKindRunning, sdk.NcmConfigKindStartup},
+			MaskSecrets: false,
+		},
+		"cisco_ios",
+	)
+	if err != nil {
+		t.Fatalf("RetrieveDeviceConfigs: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("configs = %d, want running and startup", len(got))
+	}
+	if got[0].ConfigKind != sdk.NcmConfigKindRunning || got[0].ConfigID != "5007" || got[0].SecretsMasked || got[0].RetrievedAt != "2026-02-02T03:04:05Z" || got[0].VendorSyntax != "cisco_ios" {
+		t.Fatalf("running = %#v", got[0])
+	}
+	if got[1].ConfigKind != sdk.NcmConfigKindStartup || got[1].ConfigID != "5008" || got[1].SecretsMasked || got[1].RetrievedAt != "2026-02-03T04:05:06Z" {
+		t.Fatalf("startup = %#v", got[1])
+	}
+	if len(httpClient.requests) != 3 {
+		t.Fatalf("requests = %d, want 1 list config + 2 show config", len(httpClient.requests))
+	}
+	for _, req := range httpClient.requests[1:] {
+		command, params := decodeCommand(t, req)
+		if command != showConfigCommand {
+			t.Fatalf("command = %q, want %q", command, showConfigCommand)
+		}
+		if _, hasMask := params["mask"]; hasMask {
+			t.Fatalf("unmasked mode must omit mask parameter, got %#v", params)
+		}
+	}
+}
+
+func TestParseConfigRetrieveOptionsValidation(t *testing.T) {
+	defaults, err := parseConfigRetrieveOptions(rawConfig(t, `{}`))
+	if err != nil {
+		t.Fatalf("defaults: %v", err)
+	}
+	if !defaults.MaskSecrets || len(defaults.ConfigKinds) != 1 || defaults.ConfigKinds[0] != sdk.NcmConfigKindRunning {
+		t.Fatalf("defaults = %#v", defaults)
+	}
+
+	both, err := parseConfigRetrieveOptions(rawConfig(t, `{"config_kinds":["running","startup"],"mask_secrets":false}`))
+	if err != nil {
+		t.Fatalf("both: %v", err)
+	}
+	if both.MaskSecrets || len(both.ConfigKinds) != 2 || both.ConfigKinds[0] != sdk.NcmConfigKindRunning || both.ConfigKinds[1] != sdk.NcmConfigKindStartup {
+		t.Fatalf("both = %#v", both)
+	}
+
+	for name, doc := range map[string]string{
+		"empty kinds":          `{"config_kinds":[]}`,
+		"duplicate kind":       `{"config_kinds":["running","running"]}`,
+		"three kinds with dup": `{"config_kinds":["running","startup","running"]}`,
+		"unsupported kind":     `{"config_kinds":["scoped_gnmi"]}`,
+		"non-bool mask":        `{"mask_secrets":"false"}`,
+		"non-array kinds":      `{"config_kinds":"running"}`,
+	} {
+		if _, err := parseConfigRetrieveOptions(rawConfig(t, doc)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
 	}
 }
 

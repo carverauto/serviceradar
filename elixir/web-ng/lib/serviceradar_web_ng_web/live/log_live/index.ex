@@ -349,12 +349,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def handle_event("netflow_lookup_asn", %{"asn" => asn_raw} = params, socket) do
     socket = assign(socket, :netflow_auto_open, false)
     rir_hint = AsnLookup.normalize_rir_hint(Map.get(params, "rir-hint") || Map.get(params, "rir_hint"))
-
-    asn =
-      case Integer.parse(to_string(asn_raw || "")) do
-        {n, ""} when n > 0 -> n
-        _ -> nil
-      end
+    asn = AsnLookup.parse_asn(asn_raw)
 
     if is_integer(asn) do
       lookup = %{asn: asn, loading: true, data: nil, error: nil}

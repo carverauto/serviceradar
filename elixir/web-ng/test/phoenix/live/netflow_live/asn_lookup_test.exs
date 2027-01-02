@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.AsnLookupTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.BgpSection
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel
 
   @moduletag :db_free
@@ -178,5 +179,54 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.AsnLookupTest do
     assert html =~ "country: ZA"
     assert html =~ "https://rdap.example.test/autnum/64500"
     refute html =~ "ARIN ASN lookup"
+  end
+
+  test "parse_asn accepts integers, numeric strings, and AS-prefixed strings" do
+    assert AsnLookup.parse_asn(64_501) == 64_501
+    assert AsnLookup.parse_asn("64501") == 64_501
+    assert AsnLookup.parse_asn("AS64501") == 64_501
+    assert AsnLookup.parse_asn("  as64501 ") == 64_501
+    assert AsnLookup.parse_asn(0) == nil
+    assert AsnLookup.parse_asn(-5) == nil
+    assert AsnLookup.parse_asn("AS0") == nil
+    assert AsnLookup.parse_asn("invalid") == nil
+    assert AsnLookup.parse_asn(nil) == nil
+  end
+
+  test "SecurityPanel renders clickable GeoIP / ASN buttons for IpGeoEnrichmentCache fields without ipinfo" do
+    doc =
+      (&SecurityPanel.render/1)
+      |> render_component(
+        context: %{
+          src_geo: %{country_iso2: "US", country_name: "United States", asn: 64_502, as_org: "Example US Net"},
+          dst_geo: %{country_iso2: "JP", country_name: "Japan", asn: 64_503, as_org: "Example JP Net"},
+          src_ipinfo: nil,
+          dst_ipinfo: nil
+        },
+        arin_lookup: %{asn: 64_503, loading: true, data: nil, error: nil}
+      )
+      |> LazyHTML.from_fragment()
+
+    asn_buttons = LazyHTML.query(doc, "button[type='button'][phx-click='netflow_lookup_asn']")
+    assert LazyHTML.attribute(asn_buttons, "phx-value-asn") == ["64502", "64503"]
+    assert LazyHTML.attribute(asn_buttons, "phx-value-rir-hint") == ["arin", "ripe"]
+    assert Enum.count(LazyHTML.query(doc, "button[phx-value-asn='64503'].text-sr-brand[aria-pressed='true']")) == 1
+    assert LazyHTML.text(doc) =~ "Example US Net"
+    assert LazyHTML.text(doc) =~ "Example JP Net"
+    assert LazyHTML.text(doc) =~ "Loading WHOIS / RDAP details for AS64503..."
+  end
+
+  test "BgpSection renders clickable AS path hop buttons wired to netflow_lookup_asn" do
+    doc =
+      (&BgpSection.render/1)
+      |> render_component(
+        flow: %{"as_path" => [64_512, 64_513, 64_514]},
+        arin_lookup: %{asn: 64_513}
+      )
+      |> LazyHTML.from_fragment()
+
+    asn_buttons = LazyHTML.query(doc, "button[type='button'][phx-click='netflow_lookup_asn']")
+    assert LazyHTML.attribute(asn_buttons, "phx-value-asn") == ["64512", "64513", "64514"]
+    assert Enum.count(LazyHTML.query(doc, "button[phx-value-asn='64513'][aria-pressed='true']")) == 1
   end
 end

@@ -308,7 +308,7 @@ func (c *Collector) retrieveConfiglet(
 		"host":  switchHost,
 		"start": start,
 		"end":   end,
-	}, maxConfigletBytes)
+	}, maxConfigletBytes, time.Time{})
 	if err != nil {
 		return "", err
 	}

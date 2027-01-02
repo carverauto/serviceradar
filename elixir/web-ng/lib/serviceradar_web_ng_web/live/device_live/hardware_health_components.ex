@@ -29,50 +29,62 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
       </div>
 
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-        <div class="text-[11px] uppercase tracking-wider text-sr-muted">CVEs, KEV &amp; EPSS</div>
+        <div class="text-[11px] uppercase tracking-wider text-sr-muted">
+          {if is_map(@cve_summary) and is_number(@cve_summary[:max_epss_score]),
+            do: "Active CVEs, KEV & EPSS",
+            else: "Active CVEs & KEV"}
+        </div>
         <div
           :if={is_map(@cve_summary)}
           class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono"
         >
           <.link
             navigate={vulnerability_assessments_path(@device_uid, "severity:critical")}
-            class="rounded border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-rose-300 hover:bg-rose-500/25"
+            class="rounded border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-rose-700 hover:bg-rose-500/25 dark:text-rose-300"
+            title="Active Critical CVEs (unique CVEs; Explorer lists affected packages)"
           >
             C:{@cve_summary[:critical] || 0}
           </.link>
           <.link
             navigate={vulnerability_assessments_path(@device_uid, "severity:high")}
-            class="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-amber-300 hover:bg-amber-500/25"
+            class="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300"
+            title="Active High CVEs (unique CVEs; Explorer lists affected packages)"
           >
             H:{@cve_summary[:high] || 0}
           </.link>
           <.link
             navigate={vulnerability_assessments_path(@device_uid, "severity:medium")}
-            class="rounded border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 text-sky-300 hover:bg-sky-500/25"
+            class="rounded border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 text-sky-700 hover:bg-sky-500/25 dark:text-sky-300"
+            title="Active Medium CVEs (unique CVEs; Explorer lists affected packages)"
           >
             M:{@cve_summary[:medium] || 0}
           </.link>
           <.link
             navigate={vulnerability_assessments_path(@device_uid, "severity:low")}
             class="rounded border border-sr-line bg-sr-subtle px-1.5 py-0.5 text-sr-muted hover:text-sr-ink"
+            title="Active Low CVEs (unique CVEs; Explorer lists affected packages)"
           >
             L:{@cve_summary[:low] || 0}
           </.link>
           <.link
             :if={(@cve_summary[:kev] || 0) > 0}
             navigate={vulnerability_assessments_path(@device_uid, "kev:true")}
-            class="rounded border border-rose-500 bg-rose-600/30 px-1.5 py-0.5 font-semibold text-rose-200 hover:bg-rose-600/45"
+            class="rounded border border-rose-600 bg-rose-600/15 px-1.5 py-0.5 font-semibold text-rose-800 hover:bg-rose-600/25 dark:border-rose-500 dark:bg-rose-600/30 dark:text-rose-100 dark:hover:bg-rose-600/45"
+            title="Active CISA KEV CVEs (unique CVEs; Explorer lists affected packages)"
           >
             KEV:{@cve_summary[:kev]}
           </.link>
           <.link
             :if={is_number(@cve_summary[:max_epss_score])}
             navigate={vulnerability_assessments_path(@device_uid, "sort:epss_score:desc")}
-            class="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-200 hover:bg-amber-500/25"
-            title="Highest EPSS exploit prediction score"
+            class="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-800 hover:bg-amber-500/25 dark:text-amber-200"
+            title="Highest EPSS exploit prediction score across active CVEs"
           >
             EPSS {Float.round(@cve_summary[:max_epss_score] * 100.0, 1)}%
           </.link>
+        </div>
+        <div :if={is_map(@cve_summary)} class="mt-1 text-xs text-sr-muted">
+          Active unique CVEs · click to filter assessments
         </div>
         <div :if={not is_map(@cve_summary)} class="mt-1.5 text-xs font-mono text-sr-muted">
           Unavailable
@@ -433,7 +445,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
           do: [~s(device_uid:"#{escape_srql_value(device_uid)}")],
           else: []
         ) ++
-        [filter_clause]
+        ["status:active", filter_clause]
 
     "/inventory/software?" <> URI.encode_query(%{"q" => Enum.join(parts, " ")})
   end

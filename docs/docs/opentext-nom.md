@@ -231,6 +231,13 @@ disagree, this source wins** toggles set operator authority for this instance.
 That is independent of Armis or other sources; see the canonical device-facts
 behavior on the device itself.
 
+## Stored configurations
+
+Starting with plugin 0.2.0, you can retrieve running and startup configurations
+for specific devices or schedule a sync for an SRQL selection. See the
+[plugin configuration guide](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/opentext-nom/docs/configuration.md#stored-config-retrieval)
+for NCM settings, masking and restore restrictions.
+
 ## Rollback
 
 Disable the rule or uncheck recurring refresh. Revoking the package disables

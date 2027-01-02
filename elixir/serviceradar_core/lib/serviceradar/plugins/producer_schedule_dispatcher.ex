@@ -185,7 +185,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
   defp resolve_target_input(schedule, target_input, opts) do
     params = schedule.params || %{}
     query = normalize_optional_string(map_get(params, map_get(target_input, "query_param")))
-    fields = target_input_fields(params, map_get(target_input, "fields_param"))
+    fields = target_input_fields(params, map_get(target_input, "fields_param"), schedule.contract)
     max_items = map_get(target_input, "max_items") || 500
 
     input_def = %{
@@ -223,14 +223,27 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
     end
   end
 
-  defp target_input_fields(_params, nil), do: []
+  defp target_input_fields(_params, nil, _contract), do: []
 
-  defp target_input_fields(params, fields_param) do
+  defp target_input_fields(params, fields_param, contract) do
     case map_get(params, fields_param) do
       fields when is_list(fields) -> fields
+      _ -> default_target_input_fields(contract, fields_param)
+    end
+  end
+
+  defp default_target_input_fields(contract, fields_param) when is_map(contract) do
+    with %{} = schema <- map_get(contract, "settings_schema"),
+         %{} = props <- map_get(schema, "properties"),
+         %{} = prop <- map_get(props, fields_param),
+         fields when is_list(fields) <- map_get(prop, "default") do
+      fields
+    else
       _ -> []
     end
   end
+
+  defp default_target_input_fields(_contract, _fields_param), do: []
 
   defp dispatch_plugin_assignment(schedule, assignment, command_type, target_items, opts) do
     case issue_credential_grants(schedule, assignment, opts) do

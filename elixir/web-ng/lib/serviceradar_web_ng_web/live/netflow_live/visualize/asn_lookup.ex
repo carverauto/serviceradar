@@ -8,6 +8,25 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup do
 
   @known_rirs ~w(ARIN RIPE APNIC LACNIC AFRINIC)
 
+  @doc """
+  Parses a positive ASN from an integer or string (accepting an optional `"AS"` prefix).
+  """
+  def parse_asn(asn) when is_integer(asn) and asn > 0, do: asn
+
+  def parse_asn(asn) when is_binary(asn) do
+    trimmed =
+      asn
+      |> String.trim()
+      |> String.replace(~r/^AS/i, "")
+
+    case Integer.parse(trimmed) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  def parse_asn(_), do: nil
+
   def fetch_arin_asn(asn, opts \\ [])
 
   def fetch_arin_asn(asn, opts) when is_integer(asn) and asn > 0 do

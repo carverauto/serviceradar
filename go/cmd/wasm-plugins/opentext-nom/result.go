@@ -103,59 +103,19 @@ func buildPluginResult(snapshot Snapshot, maxResultBytes int) (*sdk.Result, erro
 	return result, nil
 }
 
-func buildConfigRetrieveResult(cfg RunningConfig, artifact *sdk.ArtifactCommitResponse) *sdk.Result {
-	details, _ := json.Marshal(map[string]any{
-		"kind":         "running_config",
-		"config_kind":  "running",
-		"source":       "opentext-nom",
-		"device_id":    cfg.DeviceID,
-		"device_uid":   cfg.DeviceUID,
-		"content_hash": cfg.Hash,
-		"na_config_id": cfg.ConfigID,
-		"artifact":     artifactMeta(artifact),
-	})
-	return sdk.Ok("OpenText NOM running-config retrieved").
-		WithLabel("source", "opentext-nom").
-		WithLabel("kind", "running_config").
-		WithLabel("device_uid", cfg.DeviceUID).
-		WithDetails(string(details))
-}
-
-func buildConfigRetrieveBatchResult(results []*sdk.Result, stageError error) *sdk.Result {
-	// Preserve the established single-device result shape.
-	if stageError == nil && len(results) == 1 {
-		return results[0]
-	}
-	entries := make([]map[string]any, 0, len(results))
-	for _, result := range results {
-		var details map[string]any
-		_ = json.Unmarshal([]byte(result.Details), &details)
-		entries = append(entries, details)
-	}
-	details, _ := json.Marshal(map[string]any{
-		"kind":            "running_config",
-		"running_configs": entries,
-		"complete":        stageError == nil,
-	})
-	result := sdk.Ok("OpenText NOM running-configs retrieved")
+func buildNcmBatchResult(batch *sdk.NcmConfigBatch, stageError error, summary string) *sdk.Result {
+	result := sdk.Ok(summary)
 	if stageError != nil {
-		// Committed references must still reach core for deletion. Never inline
+		// Committed references must still reach Core for deletion. Never inline
 		// config bodies or report a partially staged batch as successful.
 		result = sdk.Critical(safeErrorCode(stageError))
 	}
-	return result.WithLabel("source", "opentext-nom").WithLabel("kind", "running_config").WithDetails(string(details))
-}
-
-func artifactMeta(artifact *sdk.ArtifactCommitResponse) map[string]any {
-	if artifact == nil {
-		return nil
+	result = result.WithLabel("source", "opentext-nom")
+	attached, err := result.WithNcmConfigBatch(batch)
+	if err != nil {
+		return sdk.Critical("opentext_nom_result_invalid").WithLabel("source", "opentext-nom")
 	}
-	return map[string]any{
-		"object_key":   artifact.ObjectKey,
-		"sha256":       artifact.SHA256,
-		"size_bytes":   artifact.SizeBytes,
-		"content_type": artifact.ContentType,
-	}
+	return attached
 }
 
 func managementAvailable(status string, excluded *bool) *bool {

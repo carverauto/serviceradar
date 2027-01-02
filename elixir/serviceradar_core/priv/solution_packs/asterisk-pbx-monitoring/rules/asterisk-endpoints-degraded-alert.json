@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "warning",
+    "title": "Asterisk ARI online endpoints fell below minimum"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a warning alert when the lowest per-PBX online Asterisk ARI endpoint count drops below min_endpoints_online.",
+  "event": {
+    "log_name": "alert.asterisk_pbx_monitoring.asterisk_ari_endpoints_degraded",
+    "message": "Asterisk ARI online endpoints fell below minimum"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "asterisk-ari-endpoint-availability",
+      "to_status": "degraded"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "asterisk-ari-endpoint-availability",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "asterisk_ari_endpoints_degraded",
+  "priority": 25,
+  "renotify_seconds": 21600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

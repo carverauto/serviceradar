@@ -18,9 +18,9 @@
 - [ ] 3.3 Tag/update SDK dependencies in `serviceradar` (`go.mod`, `Cargo.toml`, Bazel module/crate mirror).
 
 ## 4. Reference First-Party OpenText NA Wasm Plugin (`go/cmd/wasm-plugins/opentext-nom`)
-- [ ] 4.1 Migrate `opentext-nom.config.retrieve` onto `sdk.StageNetworkConfig` / `sdk.NetworkConfigBatch`, adding chunked streaming (>2 MiB support) and declaring `ncm-config-ingest:v1` in `plugin.yaml`.
-- [ ] 4.2 Add `config_kinds` (`running` and `startup`), OpenText NA driver/vendor/OS -> canonical `vendor_syntax` mapping, `retrieved_at` (`createDate`), `external_revision_id` (`deviceDataID`), and configurable `mask_secrets` (`default: true`, setting `secrets_masked` accurately).
-- [ ] 4.3 Add bounded scheduled incremental sync action `opentext-nom.config.sync` (`producer-schedule:v1`, `get_target_page`, `max_targets`, `run_budget_seconds`) with per-device `deviceDataID` watermark skip for unchanged configs, and comprehensive synthetic Go unit tests.
+- [x] 4.1 Migrate `opentext-nom.config.retrieve` onto `sdk.StageNcmConfig` / `sdk.NewNcmConfigBatch`, adding chunked streaming (>2 MiB support) and declaring `ncm-config-ingest:v1` in `plugin.yaml`.
+- [x] 4.2 Add `config_kinds` (`running` and `startup`), OpenText NA driver/vendor/OS -> canonical `vendor_syntax` mapping, `retrieved_at` (`createDate`), `external_revision_id` (`deviceDataID`), and configurable `mask_secrets` (`default: true`, setting `secrets_masked` accurately).
+- [x] 4.3 Add bounded scheduled incremental sync action `opentext-nom.config.sync` (`producer-schedule:v1`, `get_target_page`, `max_targets`, `run_budget_seconds`) with per-device `deviceDataID` watermark skip for unchanged configs, and comprehensive synthetic Go unit tests.
 
 ## 5. Verification
 - [ ] 5.1 Run full Elixir core & web-ng unit/DB tests, Rust SRQL unit & integration tests, Go SDK + `opentext-nom` tests, Rust SDK conformance tests, and `make test` via RBE.
