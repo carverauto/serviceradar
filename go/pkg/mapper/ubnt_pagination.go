@@ -35,6 +35,19 @@ var (
 	errUniFiOffsetPagingUnsupported = errors.New("controller may not support offset paging")
 )
 
+type uniFiHTTPStatusError struct {
+	statusCode int
+	message    string
+}
+
+func (e *uniFiHTTPStatusError) Error() string {
+	return fmt.Sprintf("%s: %s", e.message, errUniFiUnexpectedStatus.Error())
+}
+
+func (e *uniFiHTTPStatusError) Unwrap() error {
+	return errUniFiUnexpectedStatus
+}
+
 func fetchUniFiPagedData[T any](
 	ctx context.Context,
 	client *http.Client,
@@ -101,8 +114,13 @@ func fetchUniFiPagedDataWithPageCap[T any](
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s request failed for %s, site %s, offset %d with status %d, body %s: %w",
-				resourceName, controllerName, siteName, offset, resp.StatusCode, string(body), errUniFiUnexpectedStatus)
+			return nil, &uniFiHTTPStatusError{
+				statusCode: resp.StatusCode,
+				message: fmt.Sprintf(
+					"%s request failed for %s, site %s, offset %d with status %d, body %s",
+					resourceName, controllerName, siteName, offset, resp.StatusCode, string(body),
+				),
+			}
 		}
 
 		var pageResp struct {

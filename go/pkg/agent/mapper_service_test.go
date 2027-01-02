@@ -723,3 +723,131 @@ func TestMapperResultPublisherL2AndRoutingSnapshots(t *testing.T) {
 		t.Fatalf("expected routing snapshot queue empty after ack")
 	}
 }
+
+func TestPublishL2InventoryMergesPartialUniFiAndSNMPSnapshots(t *testing.T) {
+	t1 := time.Date(2027, 1, 2, 5, 0, 0, 0, time.UTC)
+	t2 := t1.Add(30 * time.Second)
+	macCount := 7
+
+	makeUniFiSnap := func(gen int64, observed time.Time) *mapper.L2InventorySnapshot {
+		return &mapper.L2InventorySnapshot{
+			DeviceUID:       "sr:unifi-sw-1",
+			TargetIP:        "192.0.2.10",
+			Generation:      gen,
+			ObservedAt:      observed,
+			Complete:        false,
+			CompletedTables: []string{},
+			VLANs: []mapper.VLANEntry{
+				{VLANID: 10, Name: "Corp", Status: "active", TaggedPorts: []string{"Port 1"}, UntaggedPorts: []string{"Port 2"}},
+				{VLANID: 20, Name: "Guest", Status: "active", TaggedPorts: []string{"Port 1"}, UntaggedPorts: []string{}},
+			},
+		}
+	}
+	makeSNMPSnap := func(gen int64, observed time.Time) *mapper.L2InventorySnapshot {
+		return &mapper.L2InventorySnapshot{
+			DeviceUID:       "sr:unifi-sw-1",
+			TargetIP:        "192.0.2.10",
+			Generation:      gen,
+			ObservedAt:      observed,
+			Complete:        true,
+			CompletedTables: []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"},
+			VLANs:           []mapper.VLANEntry{},
+			ARPEntries: []mapper.ARPEntry{
+				{VRF: "default", IPAddress: "192.0.2.50", MACAddress: "02:00:5e:00:00:50", EntryType: "dynamic", IPVersion: 4},
+			},
+		}
+	}
+
+	assertMerged := func(t *testing.T, got *mapper.L2InventorySnapshot) {
+		t.Helper()
+		if got.DeviceUID != "sr:unifi-sw-1" {
+			t.Fatalf("unexpected DeviceUID: %q", got.DeviceUID)
+		}
+		if got.Generation != 200 {
+			t.Fatalf("expected max Generation 200, got %d", got.Generation)
+		}
+		if !got.ObservedAt.Equal(t2) {
+			t.Fatalf("expected newer ObservedAt %v, got %v", t2, got.ObservedAt)
+		}
+		if got.Complete {
+			t.Fatalf("expected merged Complete=false when one snapshot is partial")
+		}
+		if len(got.VLANs) != 2 || got.VLANs[0].VLANID != 10 || got.VLANs[1].VLANID != 20 {
+			t.Fatalf("expected UniFi VLANs [10, 20] preserved, got %+v", got.VLANs)
+		}
+		if len(got.ARPEntries) != 1 || got.ARPEntries[0].IPAddress != "192.0.2.50" {
+			t.Fatalf("expected SNMP ARP entries preserved, got %+v", got.ARPEntries)
+		}
+		for _, table := range got.CompletedTables {
+			if table == "vlans" {
+				t.Fatalf("vlans must not be marked completed when empty incoming VLANs preserved existing rows: %+v", got.CompletedTables)
+			}
+		}
+	}
+
+	t.Run("unifi_then_snmp", func(t *testing.T) {
+		pub := NewMapperResultPublisher()
+		if err := pub.PublishL2Inventory(t.Context(), makeUniFiSnap(100, t1)); err != nil {
+			t.Fatalf("publish UniFi snapshot: %v", err)
+		}
+		if err := pub.PublishL2Inventory(t.Context(), makeSNMPSnap(200, t2)); err != nil {
+			t.Fatalf("publish SNMP snapshot: %v", err)
+		}
+		pending := pub.PeekL2Snapshots()
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 merged snapshot, got %d", len(pending))
+		}
+		assertMerged(t, pending[0])
+	})
+
+	t.Run("snmp_then_unifi", func(t *testing.T) {
+		pub := NewMapperResultPublisher()
+		if err := pub.PublishL2Inventory(t.Context(), makeSNMPSnap(100, t1)); err != nil {
+			t.Fatalf("publish SNMP snapshot: %v", err)
+		}
+		if err := pub.PublishL2Inventory(t.Context(), makeUniFiSnap(200, t2)); err != nil {
+			t.Fatalf("publish UniFi snapshot: %v", err)
+		}
+		pending := pub.PeekL2Snapshots()
+		if len(pending) != 1 {
+			t.Fatalf("expected 1 merged snapshot, got %d", len(pending))
+		}
+		assertMerged(t, pending[0])
+	})
+
+	t.Run("both_have_vlans_merges_by_vlan_id", func(t *testing.T) {
+		pub := NewMapperResultPublisher()
+		if err := pub.PublishL2Inventory(t.Context(), &mapper.L2InventorySnapshot{
+			DeviceUID:  "sr:sw-merge",
+			Generation: 10,
+			ObservedAt: t1,
+			Complete:   true,
+			VLANs: []mapper.VLANEntry{
+				{VLANID: 10, Name: "", Status: "unknown", UniqueMACs: &macCount},
+				{VLANID: 30, Name: "Storage", Status: "active"},
+			},
+		}); err != nil {
+			t.Fatalf("publish first snapshot: %v", err)
+		}
+		if err := pub.PublishL2Inventory(t.Context(), &mapper.L2InventorySnapshot{
+			DeviceUID:  "sr:sw-merge",
+			Generation: 20,
+			ObservedAt: t2,
+			Complete:   false,
+			VLANs: []mapper.VLANEntry{
+				{VLANID: 10, Name: "Corp", Status: "active", TaggedPorts: []string{"Port 1"}},
+				{VLANID: 20, Name: "Guest", Status: "active"},
+			},
+		}); err != nil {
+			t.Fatalf("publish second snapshot: %v", err)
+		}
+		pending := pub.PeekL2Snapshots()
+		if len(pending) != 1 || len(pending[0].VLANs) != 3 {
+			t.Fatalf("expected 3 merged VLANs, got %+v", pending)
+		}
+		v10 := pending[0].VLANs[0]
+		if v10.VLANID != 10 || v10.Name != "Corp" || v10.Status != "active" || v10.UniqueMACs == nil || *v10.UniqueMACs != 7 {
+			t.Fatalf("unexpected merged VLAN 10: %+v", v10)
+		}
+	})
+}

@@ -66,21 +66,36 @@ type UniFiUplink struct {
 	ParentPortNameSnk  string `json:"parent_port_name"`
 }
 
+// UniFiInterfacePort represents a port entry in Integration v1 interfaces.ports.
+type UniFiInterfacePort struct {
+	Idx          int    `json:"idx"`
+	Name         string `json:"name"`
+	IfName       string `json:"ifname"`
+	State        string `json:"state"`
+	Connector    string `json:"connector"`
+	MaxSpeedMbps int    `json:"maxSpeedMbps"`
+	SpeedMbps    int    `json:"speedMbps"`
+	PoE          struct {
+		Standard string `json:"standard"`
+		Type     int    `json:"type"`
+		Enabled  bool   `json:"enabled"`
+		State    string `json:"state"`
+	} `json:"poe,omitempty"`
+
+	NativeNetworkID        string   `json:"nativeNetworkId"`
+	NativeNetworkIDSnake   string   `json:"native_network_id"`
+	NativeNetworkConfID    string   `json:"native_networkconf_id"`
+	TaggedVLANMgmt         string   `json:"taggedVlanMgmt"`
+	TaggedVLANMgmtSnake    string   `json:"tagged_vlan_mgmt"`
+	ExcludedNetworkIDs     []string `json:"excludedNetworkIds"`
+	ExcludedNetworkConfIDs []string `json:"excluded_networkconf_ids"`
+	TaggedNetworkIDs       []string `json:"taggedNetworkIds"`
+	TaggedNetworkConfIDs   []string `json:"tagged_networkconf_ids"`
+}
+
 // UniFiInterfaces represents the interfaces object for devices with ports
 type UniFiInterfaces struct {
-	Ports []struct {
-		Idx          int    `json:"idx"`
-		State        string `json:"state"`
-		Connector    string `json:"connector"`
-		MaxSpeedMbps int    `json:"maxSpeedMbps"`
-		SpeedMbps    int    `json:"speedMbps"`
-		PoE          struct {
-			Standard string `json:"standard"`
-			Type     int    `json:"type"`
-			Enabled  bool   `json:"enabled"`
-			State    string `json:"state"`
-		} `json:"poe,omitempty"`
-	} `json:"ports"`
+	Ports []UniFiInterfacePort `json:"ports"`
 }
 
 // UniFiDeviceDetails represents detailed device information
@@ -140,11 +155,22 @@ type UniFiLLDPEntry struct {
 }
 
 type UniFiPortEntry struct {
-	PortIdx        int32                  `json:"port_idx"`
-	PortIdxCamel   int32                  `json:"portIdx"`
-	Name           string                 `json:"name"`
-	Connected      UniFiPortConnectedPeer `json:"connected_device"`
-	ConnectedCamel UniFiPortConnectedPeer `json:"connectedDevice"`
+	PortIdx                     int32                  `json:"port_idx"`
+	PortIdxCamel                int32                  `json:"portIdx"`
+	Name                        string                 `json:"name"`
+	IfName                      string                 `json:"ifname"`
+	Connected                   UniFiPortConnectedPeer `json:"connected_device"`
+	ConnectedCamel              UniFiPortConnectedPeer `json:"connectedDevice"`
+	NativeNetworkConfID         string                 `json:"native_networkconf_id"`
+	NativeNetworkConfIDCamel    string                 `json:"nativeNetworkConfId"`
+	NativeNetworkID             string                 `json:"native_network_id"`
+	NativeNetworkIDCamel        string                 `json:"nativeNetworkId"`
+	TaggedVLANMgmt              string                 `json:"tagged_vlan_mgmt"`
+	TaggedVLANMgmtCamel         string                 `json:"taggedVlanMgmt"`
+	ExcludedNetworkConfIDs      []string               `json:"excluded_networkconf_ids"`
+	ExcludedNetworkConfIDsCamel []string               `json:"excludedNetworkConfIds"`
+	TaggedNetworkConfIDs        []string               `json:"tagged_networkconf_ids"`
+	TaggedNetworkConfIDsCamel   []string               `json:"taggedNetworkConfIds"`
 }
 
 type UniFiPortConnectedPeer struct {
