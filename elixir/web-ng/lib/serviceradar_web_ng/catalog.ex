@@ -233,8 +233,15 @@ defmodule ServiceRadarWebNG.Catalog do
   def install_pack(pack_ref, params \\ %{}, opts \\ []) do
     c_opts = Keyword.put_new(core_opts(opts), :skip_srql_nif?, true)
 
-    with {:ok, pack_input} <- resolve_pack_input(pack_ref, c_opts) do
-      CoreCatalog.install_pack(pack_input, params, c_opts)
+    with {:ok, pack_input} <- resolve_pack_input(pack_ref, c_opts),
+         {:ok, result} <- CoreCatalog.install_pack(pack_input, params, c_opts) do
+      case result do
+        %{installed_pack: %InstalledSolutionPack{} = installed} ->
+          {:ok, %{result | installed_pack: serialize_installed_record(installed)}}
+
+        _ ->
+          {:ok, result}
+      end
     end
   end
 

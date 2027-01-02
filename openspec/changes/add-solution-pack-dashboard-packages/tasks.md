@@ -7,9 +7,9 @@
 - [x] 1.6 Add unit tests for `PackManifest`, `SecretFreeValidator`, `DependencyChecker`, `Reconciler`, and `PackExporter` and register any new test file in `elixir/serviceradar_core/test/INTEGRATION_SOURCE_DISPOSITIONS.tsv`.
 
 ## 2. Web-NG Staging Service, REST API, and Guided Install UI (`web-ng`)
-- [x] 2.1 Add `ServiceRadarWebNG.Catalog.stage_dashboard_packages/3` to stage bundled `resources.dashboard_packages` via `ServiceRadarWebNG.Dashboards.Packages.publish/3` (`enable_route: false`, `status: :staged`, `verification_status: "verified"`, pack provenance in `source_metadata`) outside DB transactions with RBAC checks (`catalog.packs.install` + `dashboards.packages.publish`) and OCSF audit events.
+- [x] 2.1 Implement the shared staging service and redacted OCSF audit events per [Decisions 2 and 3](design.md#decisions).
 - [x] 2.2 Expose `POST /api/v2/catalog/packs/:slug/stage-dashboard-packages` in `ServiceRadarWebNGWeb.Api.SolutionPackController` and serialize `dashboard_package_dependencies` and `counts.dashboard_packages` in `ServiceRadarWebNG.Catalog`.
-- [x] 2.3 Update `CatalogLive.Index` and `InstallWizardComponents` to evaluate and render Dashboard Package Dependencies in Step 2 (with a Stage Bundled Packages action, `/settings/dashboards/packages` review link, and Recheck button) and dashboard package instance rows in Step 3 Preview.
+- [x] 2.3 Update `CatalogLive.Index` and `InstallWizardComponents` for dependency checks, staging and review in Step 2 and dashboard route previews in Step 3.
 - [x] 2.4 Add Web-NG controller/service/LiveView tests covering staging RBAC, non-auto-enablement, dependency recheck, and install preview.
 
 ## 3. CLI Tooling (`@carverauto/serviceradar-cli`) and Documentation

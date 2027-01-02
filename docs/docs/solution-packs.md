@@ -81,7 +81,7 @@ A Solution Pack is an immutable, secret-free directory tree that maps 1:1 to a d
 ### Directory Tree Layout
 
 ```text
-packs/storage-and-nvr-health/
+packs/example-storage-health/
   manifest.json
   README.md
   checks/
@@ -113,11 +113,19 @@ packs/storage-and-nvr-health/
 
 In addition to portable JSON grid dashboards (`dashboards/*.json`), `pack_format_version: 1` packs can reference or bundle custom `@carverauto/serviceradar-dashboard-sdk` packages (`dashboard-browser-module-v1` or `dashboard-wasm-v1`):
 
-- **`dashboard_package_dependencies`**: Declares external or required dashboard packages with reverse-DNS `dashboard_id`, SemVer `version_constraint`, optional `required` (default `true`), and optional `DashboardInstance` binding fields (`route_slug`, `placement`: `"dashboard" | "map" | "custom"`, `name`, `settings`).
+- **`dashboard_package_dependencies`**: Declares external dashboard packages with reverse-DNS `dashboard_id`, SemVer `version_constraint`, optional `required`, and optional `DashboardInstance` binding fields (`route_slug`, `placement`: `"dashboard" | "map" | "custom"`, `name`, `settings`).
 - **`resources.dashboard_packages`**: Bundles a package inside the `.srpack` archive using `dashboard_id`, exact SemVer `version`, `manifest_file` (`dashboard_packages/<slug>/manifest.json`), `renderer_file` (`dashboard_packages/<slug>/<artifact>` ending in `.js`, `.mjs`, or `.wasm`), optional `required`, and the same optional `DashboardInstance` binding fields. Route slugs must be unique across both lists, and `(dashboard_id, version)` must be unique within `resources.dashboard_packages`.
 - **Digest and secret-free rules**: Bundled `manifest.json` files must match `dashboard_id`, `version`, and renderer contract (`browser_module` requires `interface_version: "dashboard-browser-module-v1"` and `trust: "trusted"`; `browser_wasm` requires `interface_version: "dashboard-wasm-v1"`), and pass strict secret-free scanning. The `renderer_file` bytes must match both `manifest.files` and `renderer.sha256`, and are excluded from raw-string secret heuristics to avoid false positives on minified JavaScript or binary Wasm.
-- **Staging vs. admin approval boundary**: Staging bundled dashboard packages runs through `POST /api/v2/catalog/packs/:slug/stage-dashboard-packages` (requires `catalog.packs.install` and `dashboards.packages.publish`) outside database transactions, writes the renderer artifact to NATS JetStream Object Store, and records `status: :staged`, `verification_status: "verified"`, and `enable_route: false` in `platform.dashboard_packages`. Pack installation never auto-enables `:staged` browser-module renderers; an administrator must explicitly approve each package at `/settings/dashboards/packages` (`dashboards.packages.enable`) before active installation proceeds.
-- **Managed `DashboardInstance` binding**: Once approved and installed, declared `route_slug` placements reconcile into `DashboardInstance` records tagged with pack provenance (`pack_id`, `pack_version`, `managed`, `template_fingerprint`, `parameter_overrides`) in `metadata["solution_pack"]`. Upgrades preserve `owner_id`, `visibility`, and `is_default`, protect detached (`managed: false`) or structurally diverged instances, and fail closed rather than overwriting an unrelated dashboard's route slug.
+
+Each bundle adds an exact-version dependency. Both lists default to `required: true`. Active installation requires a verified, enabled match for every required dependency. Set `required: false` to allow installation without a match. Omit `route_slug` to check readiness without binding a route.
+
+#### Stage and approve dashboard packages
+
+1. In Step 2 of Guided Install, open **Dashboard Package Dependencies** and choose **Stage Bundled Dashboards**. This requires both `catalog.packs.install` and `dashboards.packages.publish`. API clients can call `POST /api/v2/catalog/packs/:slug/stage-dashboard-packages` with the catalog slug alone or supply a custom pack via `file`, `archive_base64`, or a `files` map.
+2. Review the renderer before enabling it. Staging writes the artifact to NATS JetStream Object Store outside the database transaction and publishes new packages with `enable_route: false`. A new package is staged and verified, but digest verification alone does not authorize browser execution. An administrator with `dashboards.packages.enable` must enable it at `/settings/dashboards/packages` or via `POST /api/v1/dashboard-packages/:id/enable`. Omit the optional `route` field from the enable request so the pack can create its managed route.
+3. Choose **Recheck Dependencies**, then review the proposed routes in Step 3. For each satisfied dependency with a `route_slug`, installation binds a managed `DashboardInstance` to the matching package. An unrelated route with the same slug blocks installation with `dashboard_route_conflict`.
+
+The reconciler stores `pack_id`, `pack_version`, `dashboard_id`, `managed`, `template_fingerprint`, and `parameter_overrides` in `DashboardInstance.metadata["solution_pack"]`. It tracks routes in `resource_manifest["dashboard_packages"]` for orphan handling. Upgrades preserve `owner_id`, `visibility`, and `is_default` and protect detached or structurally diverged instances.
 
 ### Deterministic `.srpack` Archive Contract
 
@@ -153,7 +161,7 @@ Packs never contain plaintext secrets, AshCloak ciphertext, API tokens, PATs, SN
 
 During installation, the Guided Install Wizard binds each slot to a local `NetworkCredentialRule` (preferred dynamic target-scoped resolution) or `NetworkCredentialSecret` in `platform.installed_solution_pack_credential_bindings` and `platform.declarative_check_credential_bindings`. See [Credential Management](./credentials.md#declarative-checks-solution-packs-and-catalog-repositories) for guarded deletion and usage tracking details.
 
-3. **Export and GitOps push guard (`SecretFreeValidator`)**: Exporting a pack from `web-ng` or pushing to GitOps uses allowlist serialization to strip instance UUIDs and credential binding IDs, then scans every key and string literal for forbidden secret names (`password`, `secret`, `private_key`, `api_key`, `access_token`, `community_string`, etc.) and token prefixes (`ghp_`, `github_pat_`, `glpat-`, `xoxb-`, `eyJ`, `-----BEGIN`). Any match aborts before an archive or Git blob is written.
+3. **Export and GitOps push guard (`SecretFreeValidator`)**: Exporting a pack from `web-ng` or pushing to GitOps uses allowlist serialization to strip instance UUIDs and credential binding IDs, then scans declarative files and manifests for forbidden secret names (`password`, `secret`, `private_key`, `api_key`, `access_token`, `community_string`, etc.) and token prefixes (`ghp_`, `github_pat_`, `glpat-`, `xoxb-`, `eyJ`, `-----BEGIN`). Any match aborts before an archive or Git blob is written.
 
 ### Managed Upgrades and `parameter_overrides`
 
@@ -183,7 +191,7 @@ serviceradar pack validate ./packs/example-http-health
 serviceradar pack validate ./dist/example-http-health-0.1.0.srpack --json
 ```
 
-Validates `manifest.json`, SemVer, SVG allowlist safety, `checks/*.json`, `rules/*.json`, `dashboards/*.json`, `manifest.files` SHA-256 digests, and `SecretFreeValidator`. Exits non-zero if any secret-like field or unlisted file is present.
+Validates `manifest.json`, SemVer, SVG allowlist safety, `checks/*.json`, `rules/*.json`, `dashboards/*.json`, SDK dashboard dependencies and bundles, `manifest.files` SHA-256 digests, and `SecretFreeValidator`. Exits non-zero if any secret-like field or unlisted file is present.
 
 ### 2. Build a deterministic `.srpack` archive
 

@@ -3,8 +3,8 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
   Pre-flight secret-free scanner for Solution Packs, browser exports, and GitOps
   pushes (`2.4`, Decision 2).
 
-  Guarantees that no pack directory tree, `.srpack` archive, HTTP export payload,
-  or GitOps blob contains:
+  Checks pack content for the following patterns, subject to the verified
+  renderer exception documented below:
   - Forbidden secret-bearing JSON keys (`password`, `secret`, `secret_payload`,
     `encrypted_secret_payload`, `private_key`, `api_key`, `access_token`,
     `session_token`, `auth_passphrase`, `priv_passphrase`, `community_string`,

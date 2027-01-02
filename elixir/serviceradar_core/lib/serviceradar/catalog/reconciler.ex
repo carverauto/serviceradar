@@ -7,7 +7,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
   1. Validates typed `config` values against `manifest.json` (`min`, `max`, `enum`,
      `required`), binds abstract `credential_slots` to CNPG
      `InstalledSolutionPackCredentialBinding` + `DeclarativeCheckCredentialBinding`,
-     and verifies Wasm `plugin_dependencies` via `DependencyChecker`.
+     and checks Wasm plugin and SDK dashboard readiness via `DependencyChecker`.
   2. Computes baseline `template_fingerprint` digests *after* substituting
      baseline `manifest.config` defaults and *before* applying operator
      `parameter_overrides`, so tuning parameters/thresholds/schedules or toggling
