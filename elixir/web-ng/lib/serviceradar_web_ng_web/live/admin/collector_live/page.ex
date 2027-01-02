@@ -120,47 +120,50 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                 </p>
               </div>
             <% else %>
-              <table class={ui_table_class(size: "sm")}>
+              <table class={[ui_table_class(size: "sm"), "w-full"]}>
                 <thead>
                   <tr class="text-xs uppercase tracking-wide text-sr-muted">
                     <th>Collector</th>
-                    <th>Type</th>
-                    <th>Mode</th>
                     <th>Placement</th>
-                    <th>Instances</th>
-                    <th>Status / Auth</th>
                     <th>Endpoints / IP</th>
-                    <th></th>
+                    <th>Status</th>
+                    <th class="text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   <%= for package <- @packages do %>
                     <tr id={"collector-#{package.id}"} class="hover:bg-sr-subtle/30">
-                      <td>
-                        <div class="font-medium font-mono text-xs text-sr-ink">
-                          {package.user_name}
+                      <td class="min-w-0 max-w-[240px]">
+                        <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span
+                            class="font-medium font-mono text-xs text-sr-ink truncate max-w-[180px]"
+                            title={package.user_name}
+                          >
+                            {package.user_name}
+                          </span>
+                          <.collector_type_badge type={package.collector_type} size="xs" />
                         </div>
-                        <div class="text-xs text-sr-muted font-mono truncate max-w-xs">
+                        <div
+                          class="mt-0.5 text-xs text-sr-muted font-mono truncate max-w-[220px]"
+                          title={package.workload_identity || package.id}
+                        >
                           {package.workload_identity || "#{String.slice(package.id, 0, 8)}..."}
                         </div>
                       </td>
-                      <td>
-                        <.collector_type_badge type={package.collector_type} />
+                      <td class="min-w-0 max-w-[200px]">
+                        <div class="space-y-0.5 min-w-0">
+                          <div>
+                            <.deployment_mode_badge mode={package.deployment_mode} />
+                          </div>
+                          <div class="text-xs min-w-0 break-words">
+                            <.placement_cell package={package} />
+                          </div>
+                        </div>
                       </td>
-                      <td>
-                        <.deployment_mode_badge mode={package.deployment_mode} />
+                      <td class="text-xs font-mono text-sr-ink min-w-0">
+                        <.endpoints_cell package={package} />
                       </td>
-                      <td class="text-xs">
-                        <.placement_cell package={package} />
-                      </td>
-                      <td class="text-xs font-mono text-sr-ink">
-                        <%= if package.instance_count > 0 do %>
-                          <span>{package.connected_instance_count}/{package.instance_count} connected</span>
-                        <% else %>
-                          <span class="text-sr-muted">-</span>
-                        <% end %>
-                      </td>
-                      <td>
+                      <td class="whitespace-nowrap">
                         <div class="flex flex-wrap items-center gap-1.5">
                           <.deployment_badge record={package} />
                           <span
@@ -170,12 +173,15 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                             {package.certificate_status}
                           </span>
                         </div>
+                        <div
+                          :if={package.instance_count > 0}
+                          class="mt-0.5 text-[11px] font-mono text-sr-muted"
+                        >
+                          {package.connected_instance_count}/{package.instance_count} connected
+                        </div>
                       </td>
-                      <td class="text-xs font-mono text-sr-ink">
-                        <.endpoints_cell package={package} />
-                      </td>
-                      <td>
-                        <div class="flex flex-wrap gap-1 justify-end">
+                      <td class="text-right whitespace-nowrap w-px">
+                        <div class="flex items-center justify-end gap-1 whitespace-nowrap">
                           <.ui_button
                             variant="ghost"
                             size="xs"
@@ -239,25 +245,29 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
             </div>
           <% else %>
             <div class="sr-ui-table-shell overflow-x-auto">
-              <table class={ui_table_class(size: "xs")}>
+              <table class={[ui_table_class(size: "xs"), "w-full"]}>
                 <thead>
                   <tr class="text-[11px] uppercase tracking-wide text-sr-muted">
-                    <th>Grant</th>
+                    <th class="whitespace-nowrap">Grant</th>
                     <th>Subject / User</th>
-                    <th>Type</th>
-                    <th>Fingerprint / Key</th>
-                    <th>Status</th>
-                    <th>Expires</th>
+                    <th class="whitespace-nowrap">Type</th>
+                    <th class="whitespace-nowrap">Fingerprint / Key</th>
+                    <th class="whitespace-nowrap">Status</th>
+                    <th class="whitespace-nowrap">Expires</th>
                   </tr>
                 </thead>
                 <tbody>
                   <%= for grant <- @grants do %>
                     <tr id={"grant-#{grant.id}"}>
-                      <td>
+                      <td class="whitespace-nowrap">
                         <.grant_type_badge grant_type={grant.grant_type} />
                       </td>
-                      <td class="font-mono text-xs text-sr-ink">{grant.name || "-"}</td>
-                      <td>
+                      <td class="font-mono text-xs text-sr-ink max-w-[220px]">
+                        <div class="truncate" title={grant.name || "-"}>
+                          {grant.name || "-"}
+                        </div>
+                      </td>
+                      <td class="whitespace-nowrap">
                         <.collector_type_badge
                           :if={grant.collector_type}
                           type={grant.collector_type}
@@ -265,13 +275,13 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                         />
                         <span :if={!grant.collector_type} class="text-xs text-sr-muted">-</span>
                       </td>
-                      <td class="font-mono text-xs text-sr-muted">
+                      <td class="font-mono text-xs text-sr-muted whitespace-nowrap">
                         {format_grant_key(grant)}
                       </td>
-                      <td>
+                      <td class="whitespace-nowrap">
                         <.status_badge status={grant.status} size="xs" />
                       </td>
-                      <td class="text-xs">
+                      <td class="text-xs whitespace-nowrap">
                         <%= if grant.expires_at do %>
                           <.user_time
                             id={"admin-collector-grant-#{grant.id}-expires-at"}
@@ -370,7 +380,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
     <%= cond do %>
       <% @shown != [] -> %>
         <div class="space-y-0.5">
-          <div :for={ep <- @shown} class="whitespace-nowrap">
+          <div :for={ep <- @shown} class="break-words">
             {format_endpoint_label(ep)}
           </div>
           <div :if={@extra_count > 0} class="text-[11px] text-sr-muted">
@@ -379,7 +389,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
         </div>
       <% @ips != [] -> %>
         <div class="space-y-0.5">
-          <div :for={ip <- Enum.take(@ips, 2)} class="whitespace-nowrap">{ip}</div>
+          <div :for={ip <- Enum.take(@ips, 2)} class="break-words">{ip}</div>
           <div :if={length(@ips) > 2} class="text-[11px] text-sr-muted">
             +{length(@ips) - 2} more
           </div>

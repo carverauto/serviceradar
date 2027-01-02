@@ -257,8 +257,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     assert has_element?(sites, "#edge-site-#{site.id}")
 
     {:ok, collectors, _} = live(conn, ~p"/admin/collectors")
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "installed")
-    assert has_element?(collectors, "#collector-#{legacy.id} td:nth-child(6)", "failed")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(4)", "installed")
+    assert has_element?(collectors, "#collector-#{legacy.id} td:nth-child(4)", "failed")
     refute has_element?(collectors, "#collector-#{package.id} button[phx-click='revoke_package']")
     collectors |> element("select[name='status']") |> render_change(%{"status" => "installed"})
     assert has_element?(collectors, "#collector-#{package.id}")
@@ -309,7 +309,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     assert_deployment_filter(deployments, "installed", scope)
 
     send(collectors.pid, :refresh_deployments)
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "installed")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(4)", "installed")
 
     {:ok, renewal_details, _} = live(conn, ~p"/admin/edge-sites/#{site.id}")
     assert render(renewal_details) =~ "Certificate renewal: failed"
@@ -328,7 +328,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     send(collectors.pid, :refresh_deployments)
     refute has_element?(collectors, "#collector-#{package.id}")
     collectors |> element("select[name='status']") |> render_change(%{"status" => "revoked"})
-    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(6)", "revoked")
+    assert has_element?(collectors, "#collector-#{package.id} td:nth-child(4)", "revoked")
 
     for {_record, component} <- revoked do
       component |> Ash.Changeset.for_update(:reenroll, %{}, opts) |> Ash.update!(opts)
@@ -426,11 +426,35 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
       )
       |> Ash.create!(opts)
 
-    {:ok, lv, _html} = live(conn, ~p"/admin/collectors")
+    {:ok, lv, html} = live(conn, ~p"/admin/collectors")
 
-    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "Kubernetes")
-    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "0/1 connected")
-    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "10.244.2.15")
+    # Consolidated 5-column Data Collectors table layout
+    headers =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("table")
+      |> Enum.at(0)
+      |> LazyHTML.query("thead th")
+      |> Enum.map(fn th -> th |> LazyHTML.text() |> String.trim() end)
+
+    assert headers == ["Collector", "Placement", "Endpoints / IP", "Status", "Actions"]
+
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(1)", k8s_pkg.user_name)
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(1)", "BMP")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(2)", "Kubernetes")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(2)", "example-ns/serviceradar-bmp-collector")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(3)", "10.244.2.15")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(4)", "installed")
+    refute has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(4)", "pending")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(4)", "0/1 connected")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(5) a[href='/admin/collectors/#{k8s_pkg.id}']", "View")
+
+    assert has_element?(
+             lv,
+             "#collector-#{k8s_pkg.id} td:nth-child(5) a[href='/admin/service-certificates']",
+             "Certificates"
+           )
+
     assert has_element?(lv, "#collector-#{edge_pkg.id}", "Edge Host")
     assert has_element?(lv, "#active-grants-panel #grant-#{fp}", "Certificate")
     refute render(lv) =~ "No active certificate grants or NATS credentials yet."
@@ -440,7 +464,12 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
     |> Ash.update!(opts)
 
     send(lv.pid, {:collector_instances_observed, %{connected: 1, stale: 0}})
-    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "1/1 connected")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id} td:nth-child(4)", "1/1 connected")
+
+    lv |> element("select[name='status']") |> render_change(%{"status" => "installed"})
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}")
+    refute has_element?(lv, "#collector-#{edge_pkg.id}")
+    lv |> element("select[name='status']") |> render_change(%{"status" => ""})
 
     lv |> element("select[name='deployment_mode']") |> render_change(%{"deployment_mode" => "kubernetes"})
     assert has_element?(lv, "#collector-#{k8s_pkg.id}")

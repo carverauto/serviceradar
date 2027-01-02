@@ -621,7 +621,7 @@ defmodule ServiceRadar.Edge.CollectorPackage do
   end
 
   calculations do
-    calculate :deployment_status, :string, ServiceRadar.Edge.ManagedDeploymentStatus
+    calculate :deployment_status, :string, ServiceRadar.Edge.CollectorDeploymentStatus
 
     calculate :is_downloadable?,
               :boolean,

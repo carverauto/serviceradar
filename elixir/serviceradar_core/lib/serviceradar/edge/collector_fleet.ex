@@ -25,6 +25,7 @@ defmodule ServiceRadar.Edge.CollectorFleet do
   require Ash.Query
 
   @stale_threshold_seconds 90
+  @terminated_threshold_seconds 600
 
   @deployment_modes %{
     "kubernetes" => :kubernetes,
@@ -103,7 +104,7 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       |> apply_filter(:deployment_mode, filters[:deployment_mode], @deployment_modes)
       |> apply_filter(:collector_type, filters[:collector_type], @collector_types)
       |> apply_filter(:status, filters[:status], @statuses)
-      |> Ash.Query.load([:managed_component, :edge_site, :instances])
+      |> Ash.Query.load([:managed_component, :edge_site, :instances, :deployment_status])
 
     case Ash.read(query, ash_opts) do
       {:ok, packages} ->
@@ -128,7 +129,7 @@ defmodule ServiceRadar.Edge.CollectorFleet do
     query =
       CollectorPackage
       |> Ash.Query.filter(id == ^id)
-      |> Ash.Query.load([:managed_component, :edge_site, :instances])
+      |> Ash.Query.load([:managed_component, :edge_site, :instances, :deployment_status])
 
     case Ash.read_one(query, ash_opts) do
       {:ok, %CollectorPackage{} = package} ->
@@ -294,7 +295,7 @@ defmodule ServiceRadar.Edge.CollectorFleet do
           {pkg, comp} <- List.wrap(Map.get(package_by_component, cert.component_id)),
           active_certificate?(cert, comp, revoked_index, now),
           instance = Map.get(instance_by_fingerprint, cert.fingerprint),
-          is_nil(instance) or instance.status != :revoked do
+          is_nil(instance) or instance.status not in [:revoked, :terminated] do
         perms =
           comp
           |> Map.put(:collector, pkg)
@@ -349,18 +350,30 @@ defmodule ServiceRadar.Edge.CollectorFleet do
   Reconciles broker-observed NATS `CONNZ` certificate fingerprints against
   `CollectorInstance` rows without blocking authorization callout.
 
-  When `opts[:complete_scan?]` is `true`, previously `:connected` instances whose
-  `last_seen_at` is older than `stale_threshold_seconds` (default 90s) transition
-  to `:stale`.
+  When `opts[:complete_scan?]` is `true`:
+  - previously `:connected` instances whose `last_seen_at` is older than
+    `stale_threshold_seconds` (default 90s) transition to `:stale`, and
+  - `:stale` or `:enrolling` instances whose `coalesce(last_seen_at, last_enrolled_at, inserted_at)`
+    is older than `terminated_threshold_seconds` (default 600s), or whose
+    `certificate_expires_at` is in the past, transition to `:terminated`.
   """
   @spec reconcile_observed_fingerprints([String.t()] | MapSet.t(), keyword()) ::
-          {:ok, %{connected: non_neg_integer(), stale: non_neg_integer()}} | {:error, term()}
+          {:ok,
+           %{
+             connected: non_neg_integer(),
+             stale: non_neg_integer(),
+             terminated: non_neg_integer()
+           }}
+          | {:error, term()}
   def reconcile_observed_fingerprints(observed_fingerprints, opts \\ []) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:managed_certificate_nats))
     ash_opts = [actor: actor]
     now = Keyword.get(opts, :now, DateTime.utc_now())
     complete_scan? = Keyword.get(opts, :complete_scan?, false)
     stale_seconds = Keyword.get(opts, :stale_threshold_seconds, @stale_threshold_seconds)
+
+    terminated_seconds =
+      Keyword.get(opts, :terminated_threshold_seconds, @terminated_threshold_seconds)
 
     observed_list =
       observed_fingerprints
@@ -372,16 +385,19 @@ defmodule ServiceRadar.Edge.CollectorFleet do
 
     with {:ok, connected_count} <- mark_observed_connected(observed_list, now, ash_opts),
          {:ok, stale_count} <-
-           maybe_mark_stale(complete_scan?, observed_set, now, stale_seconds, ash_opts) do
-      if connected_count > 0 or stale_count > 0 do
+           maybe_mark_stale(complete_scan?, observed_set, now, stale_seconds, ash_opts),
+         {:ok, terminated_count} <-
+           maybe_mark_terminated(complete_scan?, observed_set, now, terminated_seconds, ash_opts) do
+      if connected_count > 0 or stale_count > 0 or terminated_count > 0 do
         PubSub.broadcast_collector_instances_observed(%{
           connected: connected_count,
           stale: stale_count,
+          terminated: terminated_count,
           observed_at: now
         })
       end
 
-      {:ok, %{connected: connected_count, stale: stale_count}}
+      {:ok, %{connected: connected_count, stale: stale_count, terminated: terminated_count}}
     end
   end
 
@@ -434,7 +450,12 @@ defmodule ServiceRadar.Edge.CollectorFleet do
           endpoints: [map()]
         }
   def resolve_endpoints(package, k8s_endpoints_by_app, host_ips \\ []) do
-    instances = loaded_list(Map.get(package, :instances))
+    instances =
+      package
+      |> Map.get(:instances)
+      |> loaded_list()
+      |> Enum.reject(&(Map.get(&1, :status) == :terminated))
+
     pod_ips = instances |> Enum.map(&Map.get(&1, :pod_ip)) |> Enum.filter(&non_empty_string?/1)
     deployment_mode = Map.get(package, :deployment_mode)
     collector_type = Map.get(package, :collector_type)
@@ -463,16 +484,20 @@ defmodule ServiceRadar.Edge.CollectorFleet do
   end
 
   defp summarize_collector(%CollectorPackage{} = package, k8s_endpoints, host_ips) do
-    instances = loaded_list(package.instances)
+    active_instances =
+      package.instances
+      |> loaded_list()
+      |> Enum.reject(&(&1.status == :terminated))
+
     component = loaded_one(package.managed_component)
     edge_site = loaded_one(package.edge_site)
 
-    connected_count = Enum.count(instances, &(&1.status == :connected))
-    revoked_count = Enum.count(instances, &(&1.status == :revoked))
+    connected_count = Enum.count(active_instances, &(&1.status == :connected))
+    revoked_count = Enum.count(active_instances, &(&1.status == :revoked))
 
     latest_expiry =
-      instances
-      |> Enum.reject(&(&1.status in [:revoked, :terminated]))
+      active_instances
+      |> Enum.reject(&(&1.status == :revoked))
       |> Enum.map(& &1.certificate_expires_at)
       |> Enum.reject(&is_nil/1)
       |> case do
@@ -493,16 +518,17 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       site: package.site,
       hostname: package.hostname,
       status: package.status,
+      deployment_status: loaded_one(package.deployment_status) || to_string(package.status),
       edge_site_id: package.edge_site_id,
       edge_site_name: edge_site && edge_site.name,
       component_id: component && component.component_id,
       generation: component && component.generation,
       blocked: (component && component.blocked) || false,
-      instance_count: length(instances),
+      instance_count: length(active_instances),
       connected_instance_count: connected_count,
       revoked_instance_count: revoked_count,
       latest_certificate_expires_at: latest_expiry,
-      certificate_status: certificate_status(package, component, instances),
+      certificate_status: certificate_status(package, component, active_instances),
       ip_addresses: ip_addresses,
       endpoints: endpoints,
       metadata: package.metadata || %{},
@@ -944,6 +970,43 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       Enum.reduce_while(to_mark_stale, {:ok, 0}, fn instance, {:ok, count} ->
         case instance
              |> Ash.Changeset.for_update(:mark_stale, %{}, ash_opts)
+             |> Ash.update(ash_opts) do
+          {:ok, _} -> {:cont, {:ok, count + 1}}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp maybe_mark_terminated(false, _observed_set, _now, _terminated_seconds, _ash_opts),
+    do: {:ok, 0}
+
+  defp maybe_mark_terminated(true, observed_set, now, terminated_seconds, ash_opts) do
+    cutoff = DateTime.shift(now, second: -terminated_seconds)
+
+    with {:ok, candidates} <-
+           CollectorInstance
+           |> Ash.Query.filter(
+             status in [:stale, :enrolling] and
+               ((not is_nil(certificate_expires_at) and certificate_expires_at < ^now) or
+                  (not is_nil(last_seen_at) and last_seen_at < ^cutoff) or
+                  (is_nil(last_seen_at) and not is_nil(last_enrolled_at) and
+                     last_enrolled_at < ^cutoff) or
+                  (is_nil(last_seen_at) and is_nil(last_enrolled_at) and inserted_at < ^cutoff))
+           )
+           |> Ash.read(ash_opts) do
+      to_terminate =
+        Enum.reject(candidates, fn instance ->
+          is_binary(instance.current_certificate_fingerprint) and
+            MapSet.member?(
+              observed_set,
+              String.downcase(instance.current_certificate_fingerprint)
+            )
+        end)
+
+      Enum.reduce_while(to_terminate, {:ok, 0}, fn instance, {:ok, count} ->
+        case instance
+             |> Ash.Changeset.for_update(:terminate, %{}, ash_opts)
              |> Ash.update(ash_opts) do
           {:ok, _} -> {:cont, {:ok, count + 1}}
           error -> {:halt, error}
