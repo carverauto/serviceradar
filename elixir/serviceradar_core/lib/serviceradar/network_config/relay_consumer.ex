@@ -197,6 +197,18 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
   def handle_info({:progress, _stale_gen}, state), do: {:noreply, state}
 
+  # NATS JetStream responds to idle `no_wait: true` pull requests on `inbox` with
+  # empty-body status control frames (e.g. `404 No Messages`, `408 Request Timeout`,
+  # `100 Idle Heartbeat`) carrying no `$JS.ACK.*` reply_to. Ignore them silently.
+  def handle_info({:msg, %{body: "", reply_to: reply_to}}, state)
+      when not is_binary(reply_to) or reply_to == "" do
+    {:noreply, state}
+  end
+
+  def handle_info({:msg, %{body: ""} = msg}, state) when not is_map_key(msg, :reply_to) do
+    {:noreply, state}
+  end
+
   def handle_info({:msg, %{body: body, reply_to: reply_to} = msg}, state) do
     headers = Map.get(msg, :headers) || []
 
