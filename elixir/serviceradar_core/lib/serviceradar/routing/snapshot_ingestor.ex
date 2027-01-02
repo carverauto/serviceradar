@@ -6,6 +6,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
   to JetStream (`metrics.routing.{bgp,igp,bfd}` and `events.ocsf.routing.v1`).
   """
 
+  alias ServiceRadar.Inventory.DeviceUidResolver
   alias ServiceRadar.Repo
   alias ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn
   alias ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd
@@ -40,11 +41,14 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
     observed_at = Normalize.parse_timestamp(Normalize.get_val(snapshot, :observed_at)) || now
-    device_uid = to_string(Normalize.get_val(snapshot, :device_uid) || "")
 
-    if device_uid == "" do
+    raw_device_uid =
+      snapshot |> Normalize.get_val(:device_uid) |> to_string() |> String.trim()
+
+    if raw_device_uid == "" do
       {:error, :missing_device_uid}
     else
+      device_uid = DeviceUidResolver.resolve(raw_device_uid, repo: repo)
       bgp_peers = Normalize.get_list(snapshot, :bgp_peers)
       igp_adjacencies = Normalize.get_list(snapshot, :igp_adjacencies)
       bfd_sessions = Normalize.get_list(snapshot, :bfd_sessions)

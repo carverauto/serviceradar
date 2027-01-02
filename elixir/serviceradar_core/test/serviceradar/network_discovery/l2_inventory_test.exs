@@ -14,7 +14,10 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         send(pid, {:sql_query, sql, params})
       end
 
-      {:ok, %{num_rows: 1, rows: [], columns: []}}
+      case Process.get(:fake_repo_query_fn) do
+        fun when is_function(fun, 2) -> fun.(sql, params)
+        _ -> {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end
     end
 
     def all(_query) do
@@ -268,6 +271,57 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       assert_receive {:sql_query, sql_without, _params_without}
       refute sql_without =~ "unique_mac_count ="
+    end
+
+    test "ingest_payload and ingest_snapshot resolve mapper mac- device_uid to canonical sr: UID for upserts and prune_absent" do
+      Process.put(:fake_repo_pid, self())
+      canonical = "sr:00000000-0000-4000-8000-0000000000a1"
+
+      Process.put(:fake_repo_query_fn, fn sql, params ->
+        if sql =~ "FROM platform.device_identifiers" and params == ["02AABBCCDDEE"] do
+          {:ok, %{num_rows: 1, rows: [[canonical]], columns: ["uid"]}}
+        else
+          {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      assert :ok =
+               SnapshotStore.ingest_payload(
+                 Jason.encode!(%{
+                   "device_uid" => "mac-02aabbccddee",
+                   "generation" => 42,
+                   "complete" => false,
+                   "completed_tables" => ["vlans"],
+                   "vlans" => [%{"vlan_id" => 10, "name" => "DATA", "status" => "active"}]
+                 }),
+                 repo: FakeRepo
+               )
+
+      assert_receive {:sql_query, lookup_sql, ["02AABBCCDDEE"]}
+      assert lookup_sql =~ "FROM platform.device_identifiers"
+
+      assert_receive {:sql_query, insert_sql, [^canonical | _]}
+      assert insert_sql =~ "INSERT INTO platform.device_vlans"
+
+      assert_receive {:sql_query, delete_sql, [^canonical, 42, _cutoff]}
+      assert delete_sql =~ "DELETE FROM platform.device_vlans"
+
+      refute_receive {:sql_query, _, _}
+
+      assert {:ok, %{device_uid: ^canonical}} =
+               SnapshotStore.ingest_snapshot(
+                 "mac-02aabbccddee",
+                 43,
+                 %{"vlans" => [%{"vlan_id" => 10, "name" => "DATA", "status" => "active"}]},
+                 repo: FakeRepo
+               )
+
+      assert_receive {:sql_query, lookup_sql_2, ["02AABBCCDDEE"]}
+      assert lookup_sql_2 =~ "FROM platform.device_identifiers"
+      assert_receive {:sql_query, insert_sql_2, [^canonical | _]}
+      assert insert_sql_2 =~ "INSERT INTO platform.device_vlans"
+    after
+      Process.delete(:fake_repo_query_fn)
     end
   end
 end
