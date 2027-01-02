@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
       to_form(
         %{
           "name" => "",
+          "execution_kind" => "cli_chasm",
           "vendor_syntaxes" => "cisco_ios",
           "cli_template" => "",
           "variables_json" => "[]"
@@ -54,8 +55,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
       to_form(
         %{
           "name" => "",
+          "execution_kind" => "cli_chasm",
           "vendor_syntaxes" => "cisco_ios",
           "cli_template" => "",
+          "gnmi_origin" => "openconfig",
+          "gnmi_data_type" => "CONFIG",
+          "gnmi_encoding" => "json_ietf",
           "variables_json" => "[]"
         },
         as: :diagnostic
@@ -90,6 +95,82 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
         as: :credential_override
       )
     )
+    |> assign(:gnmi_op_rows, [])
+    |> assign(:gnmi_diag_paths, [])
+  end
+
+  def default_gnmi_op_row do
+    %{
+      "op" => "update",
+      "origin" => "openconfig",
+      "path" => "/interfaces/interface[name=$iface]/config",
+      "value_template" => "{}"
+    }
+  end
+
+  def extract_indexed_rows(raw) when is_map(raw) do
+    raw
+    |> Enum.sort_by(fn {k, _} -> parse_int(k, 0) end)
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  def extract_indexed_rows(_), do: []
+
+  def decode_gnmi_ops_from_params(params) when is_map(params) do
+    case params["gnmi_ops"] do
+      raw when is_map(raw) and map_size(raw) > 0 ->
+        raw
+        |> extract_indexed_rows()
+        |> Enum.reduce_while({:ok, []}, fn row, {:ok, acc} ->
+          op = String.trim(row["op"] || "update")
+          origin = String.trim(row["origin"] || "openconfig")
+          path = String.trim(row["path"] || "")
+
+          if op == "delete" do
+            {:cont, {:ok, [%{"op" => "delete", "origin" => origin, "path" => path} | acc]}}
+          else
+            raw_val = String.trim(row["value_template"] || "{}")
+
+            case Jason.decode(if(raw_val == "", do: "{}", else: raw_val)) do
+              {:ok, decoded} ->
+                {:cont,
+                 {:ok,
+                  [
+                    %{
+                      "op" => op,
+                      "origin" => origin,
+                      "path" => path,
+                      "value_template" => decoded
+                    }
+                    | acc
+                  ]}}
+
+              {:error, _} ->
+                {:halt, {:error, "invalid value_template JSON for path '#{path}'"}}
+            end
+          end
+        end)
+        |> case do
+          {:ok, list} -> {:ok, Enum.reverse(list)}
+          err -> err
+        end
+
+      _ ->
+        {:ok, []}
+    end
+  end
+
+  def decode_gnmi_paths_from_params(params) when is_map(params) do
+    case params["gnmi_path_rows"] do
+      raw when is_map(raw) and map_size(raw) > 0 ->
+        raw
+        |> extract_indexed_rows()
+        |> Enum.map(&String.trim(to_string(&1 || "")))
+        |> Enum.reject(&(&1 == ""))
+
+      _ ->
+        []
+    end
   end
 
   def decode_variables_list(raw) when is_binary(raw) do

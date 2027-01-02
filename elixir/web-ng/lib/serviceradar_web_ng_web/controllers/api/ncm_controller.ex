@@ -10,54 +10,64 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadarWebNG.Ncm
+  alias ServiceRadarWebNGWeb.Api.NcmController.Presenters
 
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   def list_profiles(conn, _params) do
-    respond(conn, Ncm.list_profiles(scope(conn)), &Enum.map(&1, fn p -> profile_json(p) end))
+    respond(conn, Ncm.list_profiles(scope(conn)), &Enum.map(&1, fn p -> Presenters.profile_json(p) end))
   end
 
   def create_profile(conn, params) do
     attrs =
       take_atoms(
         params,
-        ~w(name description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id metadata)
+        ~w(name description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled metadata)
       )
 
-    respond(conn, Ncm.create_profile(scope(conn), attrs), &profile_json/1, :created)
+    respond(conn, Ncm.create_profile(scope(conn), attrs), &Presenters.profile_json/1, :created)
   end
 
   def update_profile(conn, %{"id" => id} = params) do
     attrs =
       take_atoms(
         params,
-        ~w(description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id metadata)
+        ~w(description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled metadata)
       )
 
-    respond(conn, Ncm.update_profile(scope(conn), id, attrs), &profile_json/1)
+    respond(conn, Ncm.update_profile(scope(conn), id, attrs), &Presenters.profile_json/1)
   end
 
   def list_revisions(conn, params) do
-    opts = [device_uid: params["device_uid"], limit: parse_limit(params["limit"])]
-    respond(conn, Ncm.list_revisions(scope(conn), opts), &Enum.map(&1, fn r -> revision_json(r, false) end))
+    opts = [
+      device_uid: params["device_uid"],
+      config_format: params["config_format"],
+      transport_used: params["transport_used"],
+      limit: parse_limit(params["limit"])
+    ]
+
+    respond(conn, Ncm.list_revisions(scope(conn), opts), &Enum.map(&1, fn r -> Presenters.revision_json(r, false) end))
   end
 
   def show_revision(conn, %{"id" => id}) do
-    respond(conn, Ncm.get_revision(scope(conn), id), &revision_json(&1, true))
+    respond(conn, Ncm.get_revision(scope(conn), id), &Presenters.revision_json(&1, true))
   end
 
   def list_captures(conn, params) do
     opts = [
       device_uid: params["device_uid"],
+      config_format: params["config_format"],
+      transport_used: params["transport_used"],
       changed_only: params["changed"] == "true",
       limit: parse_limit(params["limit"])
     ]
 
-    respond(conn, Ncm.list_captures(scope(conn), opts), &Enum.map(&1, fn c -> capture_json(c) end))
+    respond(conn, Ncm.list_captures(scope(conn), opts), &Enum.map(&1, fn c -> Presenters.capture_json(c) end))
   end
 
-  def list_stanzas(conn, %{"revision_id" => revision_id}) do
-    respond(conn, Ncm.list_stanzas(scope(conn), revision_id), &Enum.map(&1, fn s -> stanza_json(s) end))
+  def list_stanzas(conn, %{"revision_id" => revision_id} = params) do
+    opts = [config_format: params["config_format"], yang_path: params["yang_path"]]
+    respond(conn, Ncm.list_stanzas(scope(conn), revision_id, opts), &Enum.map(&1, fn s -> Presenters.stanza_json(s) end))
   end
 
   def list_stanzas(conn, _params) do
@@ -67,6 +77,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   def diff(conn, %{"from" => from_id, "to" => to_id} = params) do
     opts = [
       context_lines: parse_limit(params["context"], 3),
+      mode: params["mode"] || "unified",
       stanza_kind: params["stanza_kind"],
       parent_stanza_key: params["parent_stanza_key"],
       stanza_key: params["stanza_key"]
@@ -84,11 +95,17 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
          {:ok, target} <- parse_search_target(params["target"]),
          {:ok, stanza_kind} <- parse_optional_string(params["stanza_kind"], nil, :invalid_stanza_kind),
          {:ok, device_uid} <- parse_optional_string(params["device_uid"], nil, :invalid_device_uid),
+         {:ok, config_format} <- parse_optional_string(params["config_format"], nil, :invalid_config_format),
+         {:ok, transport_used} <- parse_optional_string(params["transport_used"], nil, :invalid_transport_used),
+         {:ok, yang_path} <- parse_optional_string(params["yang_path"], nil, :invalid_yang_path),
          {:ok, limit} <- parse_strict_limit(params["limit"], 50) do
       opts = [
         target: target,
         stanza_kind: stanza_kind,
         device_uid: device_uid,
+        config_format: config_format,
+        transport_used: transport_used,
+        yang_path: yang_path,
         limit: limit
       ]
 
@@ -103,7 +120,12 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       {:ok, exec, targets} ->
         conn
         |> put_status(:accepted)
-        |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
+        |> json(%{
+          "data" => %{
+            "execution" => Presenters.execution_json(exec),
+            "targets" => Enum.map(targets, &Presenters.target_json/1)
+          }
+        })
 
       error ->
         handle_error(conn, error)
@@ -115,35 +137,84 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def list_scripts(conn, _params) do
-    respond(conn, Ncm.list_scripts(scope(conn)), &Enum.map(&1, fn s -> script_json(s) end))
+    respond(conn, Ncm.list_scripts(scope(conn)), &Enum.map(&1, fn s -> Presenters.script_json(s) end))
+  end
+
+  def show_capabilities(conn, %{"device_uid" => device_uid}) do
+    respond(conn, Ncm.get_capabilities(scope(conn), device_uid), & &1)
+  end
+
+  def show_capabilities(conn, _params) do
+    conn |> put_status(:bad_request) |> json(%{"error" => "device_uid is required"})
+  end
+
+  def probe_capabilities(conn, params) do
+    case Ncm.probe_capabilities(scope(conn), params) do
+      {:ok, report} ->
+        json(conn, %{"data" => report})
+
+      {:error, :raw_credentials_not_allowed} ->
+        conn
+        |> put_status(:bad_request)
+        |> json(%{
+          "error" => "raw_credentials_not_allowed",
+          "message" => "Raw gNMI credentials are not accepted; use Settings -> Networks -> Credentials"
+        })
+
+      error ->
+        handle_error(conn, error)
+    end
+  end
+
+  def update_capabilities(conn, params) do
+    respond(conn, Ncm.set_capabilities_write_enabled(scope(conn), params), & &1)
+  end
+
+  def preview_script(conn, %{"id" => id} = params) do
+    case parse_execution_variables(params) do
+      {:ok, variables} -> respond(conn, Ncm.preview_script(scope(conn), id, variables), & &1)
+      {:error, reason} -> handle_error(conn, {:error, reason})
+    end
   end
 
   def create_script(conn, params) do
     attrs =
       take_atoms(
         params,
-        ~w(name description cli_template variables vendor_syntaxes pre_backup post_backup approval_required rollback_on_failure timeout_seconds metadata)
+        ~w(name description execution_kind cli_template gnmi_operations variables vendor_syntaxes pre_backup post_backup approval_required rollback_on_failure timeout_seconds metadata)
       )
 
-    respond(conn, Ncm.create_script(scope(conn), attrs), &script_json/1, :created)
+    respond(conn, Ncm.create_script(scope(conn), attrs), &Presenters.script_json/1, :created)
   end
 
   def list_diagnostics(conn, _params) do
-    respond(conn, Ncm.list_diagnostics(scope(conn)), &Enum.map(&1, fn d -> diagnostic_json(d) end))
+    respond(conn, Ncm.list_diagnostics(scope(conn)), &Enum.map(&1, fn d -> Presenters.diagnostic_json(d) end))
+  end
+
+  def preview_diagnostic(conn, %{"id" => id} = params) do
+    case parse_execution_variables(params) do
+      {:ok, variables} -> respond(conn, Ncm.preview_diagnostic(scope(conn), id, variables), & &1)
+      {:error, reason} -> handle_error(conn, {:error, reason})
+    end
   end
 
   def create_diagnostic(conn, params) do
-    attrs = take_atoms(params, ~w(name description cli_template variables vendor_syntaxes timeout_seconds metadata))
-    respond(conn, Ncm.create_diagnostic(scope(conn), attrs), &diagnostic_json/1, :created)
+    attrs =
+      take_atoms(
+        params,
+        ~w(name description execution_kind cli_template gnmi_origin gnmi_paths gnmi_data_type gnmi_encoding variables vendor_syntaxes timeout_seconds metadata)
+      )
+
+    respond(conn, Ncm.create_diagnostic(scope(conn), attrs), &Presenters.diagnostic_json/1, :created)
   end
 
   def list_executions(conn, _params) do
-    respond(conn, Ncm.list_executions(scope(conn)), &Enum.map(&1, fn e -> execution_json(e) end))
+    respond(conn, Ncm.list_executions(scope(conn)), &Enum.map(&1, fn e -> Presenters.execution_json(e) end))
   end
 
   def show_execution(conn, %{"id" => id}) do
     respond(conn, Ncm.get_execution(scope(conn), id), fn %{execution: e, targets: ts} ->
-      %{"execution" => execution_json(e), "targets" => Enum.map(ts, &target_json/1)}
+      %{"execution" => Presenters.execution_json(e), "targets" => Enum.map(ts, &Presenters.target_json/1)}
     end)
   end
 
@@ -173,7 +244,12 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
         {:ok, exec, targets} ->
           conn
           |> put_status(:accepted)
-          |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
+          |> json(%{
+            "data" => %{
+              "execution" => Presenters.execution_json(exec),
+              "targets" => Enum.map(targets, &Presenters.target_json/1)
+            }
+          })
 
         error ->
           handle_error(conn, error)
@@ -184,20 +260,29 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     end
   end
 
-  def approve_execution(conn, %{"id" => id}), do: respond(conn, Ncm.approve_execution(scope(conn), id), &execution_json/1)
+  def approve_execution(conn, %{"id" => id}),
+    do: respond(conn, Ncm.approve_execution(scope(conn), id), &Presenters.execution_json/1)
 
-  def pause_execution(conn, %{"id" => id}), do: respond(conn, Ncm.pause_execution(scope(conn), id), &execution_json/1)
+  def pause_execution(conn, %{"id" => id}),
+    do: respond(conn, Ncm.pause_execution(scope(conn), id), &Presenters.execution_json/1)
 
-  def resume_execution(conn, %{"id" => id}), do: respond(conn, Ncm.resume_execution(scope(conn), id), &execution_json/1)
+  def resume_execution(conn, %{"id" => id}),
+    do: respond(conn, Ncm.resume_execution(scope(conn), id), &Presenters.execution_json/1)
 
-  def cancel_execution(conn, %{"id" => id}), do: respond(conn, Ncm.cancel_execution(scope(conn), id), &execution_json/1)
+  def cancel_execution(conn, %{"id" => id}),
+    do: respond(conn, Ncm.cancel_execution(scope(conn), id), &Presenters.execution_json/1)
 
   def restore(conn, %{"revision_id" => rev_id, "device_uid" => device_uid}) do
     case Ncm.restore_revision(scope(conn), rev_id, device_uid) do
       {:ok, exec, targets} ->
         conn
         |> put_status(:accepted)
-        |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
+        |> json(%{
+          "data" => %{
+            "execution" => Presenters.execution_json(exec),
+            "targets" => Enum.map(targets, &Presenters.target_json/1)
+          }
+        })
 
       error ->
         handle_error(conn, error)
@@ -352,141 +437,5 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
         :error -> acc
       end
     end)
-  end
-
-  defp profile_json(p) do
-    %{
-      "id" => p.id,
-      "name" => p.name,
-      "description" => p.description,
-      "enabled" => p.enabled,
-      "target_query" => p.target_query,
-      "vendor_syntax" => p.vendor_syntax,
-      "config_kinds" => p.config_kinds,
-      "schedule_cron" => p.schedule_cron,
-      "transport" => p.transport,
-      "port" => p.port,
-      "timeout_seconds" => p.timeout_seconds,
-      "last_run_at" => p.last_run_at
-    }
-  end
-
-  defp revision_json(r, include_body?) do
-    base = %{
-      "id" => r.id,
-      "device_uid" => r.device_uid,
-      "source" => r.source,
-      "config_kind" => r.config_kind,
-      "vendor_syntax" => r.vendor_syntax,
-      "parser_version" => r.parser_version,
-      "content_hash" => r.content_hash,
-      "stanza_count" => r.stanza_count,
-      "retrieved_at" => r.retrieved_at,
-      "last_verified_at" => r.last_verified_at
-    }
-
-    if include_body?, do: Map.put(base, "body", r.body), else: base
-  end
-
-  defp capture_json(c) do
-    %{
-      "id" => c.id,
-      "device_uid" => c.device_uid,
-      "config_kind" => c.config_kind,
-      "source" => c.source,
-      "revision_id" => c.revision_id,
-      "previous_revision_id" => c.previous_revision_id,
-      "captured_at" => c.captured_at,
-      "changed" => c.changed,
-      "lines_added" => c.lines_added,
-      "lines_removed" => c.lines_removed,
-      "return_id" => c.return_id
-    }
-  end
-
-  defp stanza_json(s) do
-    %{
-      "id" => s.id,
-      "revision_id" => s.revision_id,
-      "device_uid" => s.device_uid,
-      "stanza_kind" => s.stanza_kind,
-      "stanza_key" => s.stanza_key,
-      "parent_stanza_key" => s.parent_stanza_key,
-      "ordinal" => s.ordinal,
-      "line_start" => s.line_start,
-      "line_end" => s.line_end,
-      "body_hash" => s.body_hash,
-      "body" => s.body,
-      "facts" => s.facts
-    }
-  end
-
-  defp script_json(s) do
-    %{
-      "id" => s.id,
-      "name" => s.name,
-      "description" => s.description,
-      "cli_template" => s.cli_template,
-      "variables" => s.variables,
-      "vendor_syntaxes" => s.vendor_syntaxes,
-      "pre_backup" => s.pre_backup,
-      "post_backup" => s.post_backup,
-      "approval_required" => s.approval_required,
-      "rollback_on_failure" => s.rollback_on_failure,
-      "timeout_seconds" => s.timeout_seconds
-    }
-  end
-
-  defp diagnostic_json(d) do
-    %{
-      "id" => d.id,
-      "name" => d.name,
-      "description" => d.description,
-      "cli_template" => d.cli_template,
-      "variables" => d.variables,
-      "vendor_syntaxes" => d.vendor_syntaxes,
-      "timeout_seconds" => d.timeout_seconds
-    }
-  end
-
-  defp execution_json(e) do
-    %{
-      "id" => e.id,
-      "kind" => e.kind,
-      "state" => e.state,
-      "script_id" => e.script_id,
-      "diagnostic_id" => e.diagnostic_id,
-      "restore_revision_id" => e.restore_revision_id,
-      "target_query" => e.target_query,
-      "vendor_syntax" => e.vendor_syntax,
-      "canary_count" => e.canary_count,
-      "max_concurrency" => e.max_concurrency,
-      "rollback_on_failure" => e.rollback_on_failure,
-      "started_at" => e.started_at,
-      "completed_at" => e.completed_at,
-      "error_summary" => e.error_summary,
-      "inserted_at" => e.inserted_at
-    }
-  end
-
-  defp target_json(t) do
-    %{
-      "id" => t.id,
-      "execution_id" => t.execution_id,
-      "device_uid" => t.device_uid,
-      "host" => t.host,
-      "vendor_syntax" => t.vendor_syntax,
-      "is_canary" => t.is_canary,
-      "state" => t.state,
-      "return_id" => t.return_id,
-      "attempt_count" => t.attempt_count,
-      "pre_revision_id" => t.pre_revision_id,
-      "post_revision_id" => t.post_revision_id,
-      "output_body" => t.output_body,
-      "redacted_trace" => t.redacted_trace,
-      "last_error" => t.last_error,
-      "started_at" => t.started_at,
-      "completed_at" => t.completed_at
-    }
   end
 end

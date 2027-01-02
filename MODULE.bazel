@@ -797,6 +797,13 @@ go_deps.gazelle_override(
     ],
     path = "github.com/google/osv-scalibr",
 )
+go_deps.gazelle_override(
+    build_file_generation = "clean",
+    directives = [
+        "gazelle:proto disable",
+    ],
+    path = "github.com/openconfig/gnmi",
+)
 go_deps.from_file(go_mod = "//:go.mod")
 
 # rules_go now embeds dependency build info, exposing wazero v1.12.0's
@@ -863,6 +870,7 @@ use_repo(
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
     "com_github_nats_io_nkeys",
+    "com_github_openconfig_gnmi",
     "com_github_pierrec_lz4_v4",
     "com_github_pion_logging",
     "com_github_pion_rtcp",

@@ -174,7 +174,10 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/ncm/search\z}},
       {"POST", ~r{\A/api/v1/ncm/search\z}},
       {"GET", ~r{\A/api/v1/ncm/scripts\z}},
+      {"POST", ~r{\A/api/v1/ncm/scripts/#{@uuid_segment}/preview\z}},
+      {"GET", ~r{\A/api/v1/ncm/capabilities\z}},
       {"GET", ~r{\A/api/v1/ncm/diagnostics\z}},
+      {"POST", ~r{\A/api/v1/ncm/diagnostics/#{@uuid_segment}/preview\z}},
       {"GET", ~r{\A/api/v1/ncm/executions\z}},
       {"GET", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}\z}},
       {"GET", ~r{\A/api/v1/ncm/compliance/packs\z}},
@@ -183,6 +186,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     ],
     "ncm.operate" => [
       {"POST", ~r{\A/api/v1/ncm/capture\z}},
+      {"POST", ~r{\A/api/v1/ncm/capabilities\z}},
       {"POST", ~r{\A/api/v1/ncm/profiles\z}},
       {"PATCH", ~r{\A/api/v1/ncm/profiles/#{@uuid_segment}\z}},
       {"POST", ~r{\A/api/v1/ncm/scripts\z}},
@@ -195,6 +199,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{\A/api/v1/ncm/devices/[^/]+/test-access\z}}
     ],
     "ncm.restore" => [
+      {"PATCH", ~r{\A/api/v1/ncm/capabilities\z}},
       {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/approve\z}},
       {"POST", ~r{\A/api/v1/ncm/restore\z}},
       {"POST", ~r{\A/api/v1/ncm/compliance/packs\z}},

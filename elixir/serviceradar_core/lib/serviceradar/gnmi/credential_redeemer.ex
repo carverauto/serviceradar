@@ -183,7 +183,7 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
       "expires_at" => DateTime.to_iso8601(grant.expires_at),
       "username" => fields["username"],
       "password" => fields["password"],
-      "ca_pem" => fields["ca_pem"],
+      "ca_pem" => fields["ca_pem"] || fields["ca_cert_pem"],
       "client_cert_pem" => fields["client_cert_pem"],
       "client_key_pem" => fields["client_key_pem"],
       "client_cert_ref" => fields["client_cert_ref"],

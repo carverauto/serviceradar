@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.NcmLive.Forms
+  alias ServiceRadarWebNGWeb.NcmLive.GnmiEvents
 
   def load_tab_async(socket, tab) do
     scope = socket.assigns.current_scope
@@ -21,7 +22,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     |> start_async({:ncm_load, tab}, fn ->
       case tab do
         "backups" ->
-          Ncm.list_revisions(scope, device_uid: device_uid)
+          revs = Ncm.list_revisions(scope, device_uid: device_uid)
+
+          caps =
+            if is_binary(device_uid) and device_uid != "", do: Ncm.get_capabilities(scope, device_uid), else: {:ok, nil}
+
+          {revs, caps}
 
         "compare" ->
           Ncm.list_revisions(scope, device_uid: device_uid)
@@ -47,6 +53,11 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     end)
   end
 
+  def apply_loaded(socket, "backups", {{:ok, rows}, {:ok, caps}}),
+    do: socket |> assign(:revisions, rows) |> assign(:gnmi_capabilities, caps)
+
+  def apply_loaded(socket, "backups", {{:ok, rows}, _}), do: assign(socket, :revisions, rows)
+  def apply_loaded(socket, "backups", {{:error, reason}, _}), do: assign(socket, :error, inspect(reason))
   def apply_loaded(socket, "backups", {:ok, rows}), do: assign(socket, :revisions, rows)
   def apply_loaded(socket, "compare", {:ok, rows}), do: assign(socket, :revisions, rows)
   def apply_loaded(socket, "changes", {:ok, rows}), do: assign(socket, :captures, rows)
@@ -110,6 +121,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
     if RBAC.can?(scope, "ncm.configs.view") do
       opts = [
+        mode: socket.assigns[:diff_mode] || "unified",
         stanza_kind: params["stanza_kind"],
         parent_stanza_key: params["parent_stanza_key"],
         stanza_key: params["stanza_key"]
@@ -182,14 +194,21 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
     if RBAC.can?(scope, "ncm.scripts.execute") do
       with {:ok, vars} <- Forms.decode_variables_list(params["variables_json"]),
+           {:ok, gnmi_ops} <- Forms.decode_gnmi_ops_from_params(params),
            attrs = %{
              name: params["name"],
-             cli_template: params["cli_template"],
+             execution_kind: params["execution_kind"] || "cli_chasm",
+             cli_template: params["cli_template"] || "",
+             gnmi_operations: gnmi_ops,
              vendor_syntaxes: Forms.parse_syntaxes(params["vendor_syntaxes"]),
              variables: vars
            },
            {:ok, _script} <- Ncm.create_script(scope, attrs) do
-        {:noreply, socket |> put_flash(:info, "Command script saved") |> load_tab_async("scripts")}
+        {:noreply,
+         socket
+         |> assign(:gnmi_op_rows, [])
+         |> put_flash(:info, "Command script saved")
+         |> load_tab_async("scripts")}
       else
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, "Failed to save script: #{Forms.format_error(reason)}")}
@@ -238,15 +257,26 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.diagnostics.run") do
+      gnmi_paths = Forms.decode_gnmi_paths_from_params(params)
+
       with {:ok, vars} <- Forms.decode_variables_list(params["variables_json"]),
            attrs = %{
              name: params["name"],
-             cli_template: params["cli_template"],
+             execution_kind: params["execution_kind"] || "cli_chasm",
+             cli_template: params["cli_template"] || "",
+             gnmi_origin: params["gnmi_origin"] || "openconfig",
+             gnmi_paths: gnmi_paths,
+             gnmi_data_type: params["gnmi_data_type"] || "CONFIG",
+             gnmi_encoding: params["gnmi_encoding"] || "json_ietf",
              vendor_syntaxes: Forms.parse_syntaxes(params["vendor_syntaxes"]),
              variables: vars
            },
            {:ok, _diag} <- Ncm.create_diagnostic(scope, attrs) do
-        {:noreply, socket |> put_flash(:info, "Diagnostic saved") |> load_tab_async("diagnostics")}
+        {:noreply,
+         socket
+         |> assign(:gnmi_diag_paths, [])
+         |> put_flash(:info, "Diagnostic saved")
+         |> load_tab_async("diagnostics")}
       else
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, "Failed to save diagnostic: #{Forms.format_error(reason)}")}
@@ -291,23 +321,11 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     end
   end
 
-  def handle_select_revision(rev_id, socket) do
-    scope = socket.assigns.current_scope
-
-    if RBAC.can?(scope, "ncm.configs.view") do
-      with {:ok, rev} <- Ncm.get_revision(scope, rev_id),
-           {:ok, stanzas} <- Ncm.list_stanzas(scope, rev_id) do
-        {:noreply,
-         socket
-         |> assign(:selected_revision, rev)
-         |> stream(:stanzas, stanzas, reset: true)}
-      else
-        _ -> {:noreply, put_flash(socket, :error, "Unable to load revision")}
-      end
-    else
-      {:noreply, put_flash(socket, :error, "Not authorized")}
-    end
-  end
+  defdelegate handle_preview_script(script_id, params, socket), to: GnmiEvents
+  defdelegate handle_preview_diagnostic(diag_id, params, socket), to: GnmiEvents
+  defdelegate handle_probe_capabilities(device_uid, socket), to: GnmiEvents
+  defdelegate handle_toggle_gnmi_write(device_uid, enabled_str, socket), to: GnmiEvents
+  defdelegate handle_select_revision(rev_id, socket), to: GnmiEvents
 
   def handle_inspect_execution(id, socket) do
     scope = socket.assigns.current_scope

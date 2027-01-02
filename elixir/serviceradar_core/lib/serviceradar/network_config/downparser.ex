@@ -1,6 +1,6 @@
 defmodule ServiceRadar.NetworkConfig.Downparser do
   @moduledoc """
-  Facade over the V1/V2 network-config downparser NIF.
+  Facade over the CLI and YANG network-config downparser NIF.
 
   Parsing happens in core, not inside a Wasm plugin. Fixtures must be
   synthetic. Stored configuration bodies remain 100% verbatim; volatile-header
@@ -11,12 +11,16 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
 
   @parser_version "network_config_v1"
   @parser_version_v2 "network_config_v2"
+  @parser_version_v3 "network_config_v3"
 
   @spec parser_version() :: String.t()
   def parser_version, do: @parser_version
 
   @spec parser_version_v2() :: String.t()
   def parser_version_v2, do: @parser_version_v2
+
+  @spec parser_version_v3() :: String.t()
+  def parser_version_v3, do: @parser_version_v3
 
   @spec parse(String.t()) :: {:ok, [map()]} | {:error, String.t()}
   def parse(body) when is_binary(body) do
@@ -43,6 +47,20 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
     error -> handle_nif_error(error)
   end
 
+  @spec parse_v3(String.t(), String.t(), String.t() | nil) :: {:ok, map()} | {:error, String.t()}
+  def parse_v3(body, config_format \\ "cli_text", vendor_hint \\ nil)
+      when is_binary(body) and is_binary(config_format) do
+    with {:ok, json} <- Native.parse_config_v3_json(body, config_format, vendor_hint),
+         {:ok, decoded} <- Jason.decode(json) do
+      {:ok, normalize_v2(decoded, config_format)}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, reason} -> {:error, Exception.message(reason)}
+    end
+  rescue
+    error -> handle_nif_error(error)
+  end
+
   @spec normalize_content_hash(String.t(), String.t() | nil) ::
           {:ok, %{vendor_syntax: String.t(), content_hash: String.t()}} | {:error, String.t()}
   def normalize_content_hash(body, vendor_hint \\ nil) when is_binary(body) do
@@ -58,7 +76,7 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
     error -> handle_nif_error(error)
   end
 
-  defp normalize_v2(decoded) when is_map(decoded) do
+  defp normalize_v2(decoded, default_format \\ "cli_text") when is_map(decoded) do
     %{
       parser_version: Map.get(decoded, "parser_version", @parser_version_v2),
       vendor_syntax: Map.get(decoded, "vendor_syntax", "unknown"),
@@ -70,11 +88,11 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
       stanzas:
         decoded
         |> Map.get("stanzas", [])
-        |> Enum.map(&normalize_stanza/1)
+        |> Enum.map(&normalize_stanza(&1, default_format))
     }
   end
 
-  defp normalize_stanza(stanza) when is_map(stanza) do
+  defp normalize_stanza(stanza, default_format) when is_map(stanza) do
     facts =
       case Map.get(stanza, "facts_json") do
         raw when is_binary(raw) ->
@@ -91,6 +109,8 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
       stanza_kind: Map.get(stanza, "stanza_kind"),
       stanza_key: Map.get(stanza, "stanza_key"),
       parent_stanza_key: Map.get(stanza, "parent_stanza_key"),
+      yang_path: Map.get(stanza, "yang_path"),
+      config_format: Map.get(stanza, "config_format") || default_format,
       ordinal: Map.get(stanza, "ordinal", 0),
       line_start: Map.get(stanza, "line_start", 1),
       line_end: Map.get(stanza, "line_end", 1),

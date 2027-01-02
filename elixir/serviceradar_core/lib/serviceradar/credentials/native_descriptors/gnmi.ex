@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Credentials.NativeDescriptors.Gnmi do
   @moduledoc """
-  Native credential descriptor for gNMI telemetry collection targets.
+  Native credential descriptor for gNMI telemetry and configuration targets.
   """
 
   @provider "gnmi"
@@ -15,7 +15,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors.Gnmi do
       "plugin_id" => "gnmi",
       "plugin_version" => "native",
       "supports_rules" => true,
-      "purposes" => ["gnmi_subscribe"],
+      "purposes" => ["gnmi_subscribe", "gnmi_config"],
       "scope_types" => ["device", "partition", "pool"],
       "rule_controls" => %{"target_query" => true},
       "rule_defaults" => %{"target_query" => "in:devices"},
@@ -38,6 +38,30 @@ defmodule ServiceRadar.Credentials.NativeDescriptors.Gnmi do
               "label" => "Password",
               "control" => "password",
               "required" => true,
+              "secret" => true,
+              "public" => false
+            },
+            %{
+              "id" => "client_cert_pem",
+              "label" => "Client certificate (PEM)",
+              "control" => "textarea",
+              "required" => false,
+              "secret" => true,
+              "public" => false
+            },
+            %{
+              "id" => "client_key_pem",
+              "label" => "Client private key (PEM)",
+              "control" => "textarea",
+              "required" => false,
+              "secret" => true,
+              "public" => false
+            },
+            %{
+              "id" => "ca_cert_pem",
+              "label" => "CA certificate bundle (PEM)",
+              "control" => "textarea",
+              "required" => false,
               "secret" => true,
               "public" => false
             },
@@ -79,10 +103,34 @@ defmodule ServiceRadar.Credentials.NativeDescriptors.Gnmi do
           "credential_kind" => "certificate",
           "fields" => [
             %{
+              "id" => "client_cert_pem",
+              "label" => "Client certificate (PEM)",
+              "control" => "textarea",
+              "required" => false,
+              "secret" => true,
+              "public" => false
+            },
+            %{
+              "id" => "client_key_pem",
+              "label" => "Client private key (PEM)",
+              "control" => "textarea",
+              "required" => false,
+              "secret" => true,
+              "public" => false
+            },
+            %{
+              "id" => "ca_cert_pem",
+              "label" => "CA certificate bundle (PEM)",
+              "control" => "textarea",
+              "required" => false,
+              "secret" => true,
+              "public" => false
+            },
+            %{
               "id" => "client_cert_ref",
               "label" => "Client certificate reference",
               "control" => "text",
-              "required" => true,
+              "required" => false,
               "secret" => false,
               "public" => true
             },

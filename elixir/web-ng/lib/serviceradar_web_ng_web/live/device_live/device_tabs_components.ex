@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   use ServiceRadarWebNGWeb, :html
 
   @system_tabs ~w(health hardware_inventory power software guests process-listeners profiles)
-  @network_tabs ~w(interfaces l2 routing flows snmp mtr active-fingerprint)
+  @network_tabs ~w(interfaces l2 routing configs flows snmp mtr active-fingerprint)
   @observability_tabs ~w(events alerts logs snmp_traps)
 
   attr(:device_row, :map, default: nil)
@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:power_tab_visible, :boolean, default: false)
   attr(:can_view_l2, :boolean, default: false)
   attr(:can_view_routing, :boolean, default: false)
+  attr(:configs_tab_visible, :boolean, default: false)
 
   def device_tabs(assigns) do
     categories = build_categories(assigns)
@@ -228,6 +229,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
           ),
           tab_item("l2", "L2 Switching", "hero-squares-plus", assigns.can_view_l2, dom_id: "device-tab-l2"),
           tab_item("routing", "Routing", "hero-globe-alt", assigns.can_view_routing, dom_id: "device-tab-routing"),
+          nav_item(
+            "configs",
+            "Configs",
+            "hero-wrench-screwdriver",
+            assigns.configs_tab_visible and is_binary(uid),
+            if(is_binary(uid), do: ~p"/devices/#{uid}/configs"),
+            dom_id: "device-configs-tab"
+          ),
           tab_item("flows", "Flows", "hero-arrows-right-left", assigns.has_flows or assigns.details_loading,
             disabled: !assigns.has_flows,
             spinner: !assigns.has_flows,
@@ -275,14 +284,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
     }
   end
 
-  defp nav_item(_id, _label, _icon, false, _path), do: nil
+  defp nav_item(id, label, icon, visible, path, opts \\ [])
+  defp nav_item(_id, _label, _icon, false, _path, _opts), do: nil
 
-  defp nav_item(id, label, icon, true, path) do
+  defp nav_item(id, label, icon, true, path, opts) do
     %{
       id: id,
       label: label,
       icon: icon,
-      dom_id: nil,
+      dom_id: Keyword.get(opts, :dom_id),
       disabled: false,
       spinner: false,
       title: nil,

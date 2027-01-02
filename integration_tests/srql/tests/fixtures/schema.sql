@@ -1195,6 +1195,10 @@ CREATE TABLE public.network_config_revisions (
     body_searchable  TEXT NOT NULL,
     parser_version   TEXT NOT NULL DEFAULT 'network_config_v2',
     vendor_syntax    TEXT NOT NULL DEFAULT 'cisco_ios',
+    config_format    TEXT NOT NULL DEFAULT 'cli_text',
+    transport_used   TEXT,
+    yang_models      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    scope_paths      JSONB NOT NULL DEFAULT '[]'::jsonb,
     stanza_count     INTEGER NOT NULL DEFAULT 0
 );
 CREATE OR REPLACE VIEW platform.network_config_revisions AS SELECT * FROM public.network_config_revisions;
@@ -1209,7 +1213,9 @@ CREATE TABLE public.network_config_captures (
     captured_at          TIMESTAMPTZ NOT NULL,
     changed              BOOLEAN NOT NULL DEFAULT TRUE,
     lines_added          INTEGER NOT NULL DEFAULT 0,
-    lines_removed        INTEGER NOT NULL DEFAULT 0
+    lines_removed        INTEGER NOT NULL DEFAULT 0,
+    transport_used       TEXT,
+    config_format        TEXT NOT NULL DEFAULT 'cli_text'
 );
 CREATE OR REPLACE VIEW platform.network_config_captures AS SELECT * FROM public.network_config_captures;
 
@@ -1226,6 +1232,8 @@ CREATE TABLE public.network_config_stanzas (
     body_hash         TEXT NOT NULL,
     body              TEXT NOT NULL,
     body_searchable   TEXT NOT NULL,
+    yang_path         TEXT,
+    config_format     TEXT NOT NULL DEFAULT 'cli_text',
     facts             JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE OR REPLACE VIEW platform.network_config_stanzas AS SELECT * FROM public.network_config_stanzas;

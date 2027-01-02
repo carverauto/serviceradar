@@ -126,7 +126,7 @@ ServiceRadar currently ships these native add-ons:
 | `powerdns` | `serviceradar-powerdns-addon` | PowerDNS Recursor protobuf ingest and RPZ-to-OCSF DNS Activity mapping | DNS resolver hosts running ServiceRadar Agent |
 | `webhook` | `serviceradar-webhook-addon` | [Receive signed GitHub webhooks](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md#agent-placement) through the [record relay](./data-pipeline.md#native-add-on-record-relay) | Linux agents behind a local HTTPS proxy |
 | `nats-leaf` | `serviceradar-nats-leaf-addon` | Managed edge NATS leaf with persistent JetStream buffering, desired-state mirrors, fenced HA leases, and mTLS upstream connectivity (replaces the retired `serviceradar-nats` OS package; see the [migration runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md)) | Linux edge sites running `serviceradar-agent` |
-| [`ncm`](https://github.com/carverauto/serviceradar/blob/staging/addons/ncm-chasm/README.md) | `serviceradar-ncm-chasm` | Network configuration backups, diagnostics, command scripts, and Junos restores | Linux agents with SSH access to network devices |
+| [`ncm`](https://github.com/carverauto/serviceradar/blob/staging/addons/ncm-chasm/README.md) | `serviceradar-ncm-chasm` | CLI and YANG backups, diagnostics, scripts and restores | Linux agents with SSH, Telnet or gNMI access to network devices |
 
 Native add-ons are assigned from **Settings > Agents > Add-ons**, not from the base
 agent release page. The base agent release catalog only rolls the `serviceradar-agent`

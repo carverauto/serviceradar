@@ -957,7 +957,269 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
              ServiceRadar.NetworkConfig.ReturnDispatcher.dispatch(
                "agent-west",
                "ncm-1",
-               %{return_id: "ncm-plain-enable", enable_password: "synth-plain"}
+               %{return_id: "ncm-plain-enable", enable_password: Ash.UUIDv7.generate()}
              )
+  end
+
+  if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
+    @tag skip: "network_config_nif compilation is disabled"
+  end
+
+  test "Compliance validates and evaluates all 5 YANG match kinds through the Elixir NIF boundary" do
+    body =
+      Jason.encode!(%{
+        "system" => %{"config" => %{"hostname" => "edge01.example.net"}},
+        "interfaces" => %{
+          "interface" => [
+            %{"name" => "Ethernet1", "config" => %{"mtu" => 9216, "prefix" => "192.0.2.1/30"}}
+          ]
+        }
+      })
+
+    rules = [
+      %{
+        "id" => "host-exists",
+        "title" => "Hostname present",
+        "severity" => "high",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_exists",
+        "yang_path" => "/system/config/hostname"
+      },
+      %{
+        "id" => "telnet-absent",
+        "title" => "Telnet disabled",
+        "severity" => "high",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_absent",
+        "yang_path" => "/system/telnet-server"
+      },
+      %{
+        "id" => "mtu-exact",
+        "title" => "MTU 9216",
+        "severity" => "medium",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_equals",
+        "yang_path" => "/interfaces/interface[name=Ethernet1]/config/mtu",
+        "value" => 9216
+      },
+      %{
+        "id" => "host-regex",
+        "title" => "Hostname naming",
+        "severity" => "low",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_regex",
+        "yang_path" => "/system/config/hostname",
+        "patterns" => ["^edge\\d+\\.example\\.net$"]
+      },
+      %{
+        "id" => "prefix-cidr",
+        "title" => "Prefix in 192.0.2.0/24",
+        "severity" => "medium",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_cidr",
+        "yang_path" => "/interfaces/interface[name=Ethernet1]/config/prefix",
+        "patterns" => ["192.0.2.0/24"]
+      }
+    ]
+
+    assert :ok = Compliance.validate_rules(rules)
+    assert {:ok, eval} = Compliance.evaluate(body, [], rules)
+    assert eval["status"] == "compliant"
+    assert eval["passed_count"] == 5
+
+    mtu_finding = Enum.find(eval["findings"], &(&1["rule_id"] == "mtu-exact"))
+    assert mtu_finding["yang_path"] == "/interfaces/interface[name=Ethernet1]/config/mtu"
+    assert mtu_finding["actual_value"] == 9216
+
+    bad_path = [
+      %{
+        "id" => "bad-path",
+        "title" => "Unclosed selector",
+        "severity" => "high",
+        "scope" => "full",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_absent",
+        "yang_path" => "/interfaces/interface[name=Ethernet1"
+      }
+    ]
+
+    assert {:error, _} = Compliance.validate_rules(bad_path)
+  end
+
+  test "CapabilitiesProbe rejects all raw credential keys and normalizes NCM relay probe output" do
+    alias ServiceRadar.NetworkConfig.CapabilitiesProbe
+    alias ServiceRadar.NetworkConfig.Revision
+
+    for key <- [
+          "password",
+          "client_cert_pem",
+          "client_key_pem",
+          "ca_cert_pem",
+          "private_key_pem"
+        ] do
+      assert {:error, :raw_credentials_not_allowed} =
+               CapabilitiesProbe.probe(%{"device_uid" => "sr:leaf-01", key => "synth"})
+    end
+
+    # Relay probe result normalizes read_verified & verified_paths from CapabilitiesJSON.
+    target = %NcmExecutionTarget{
+      device_uid: "sr:leaf-01",
+      host: "192.0.2.10",
+      vendor_syntax: "arista_eos",
+      return_id: "ncm-cap-1",
+      metadata: %{"gnmi_origin" => "openconfig", "resolved_port" => 6030}
+    }
+
+    relay_payload = %{
+      "status" => "succeeded",
+      "body" =>
+        Jason.encode!(%{
+          "gnmi_version" => "0.10.0",
+          "supported_encodings" => ["JSON_IETF"],
+          "supported_models" => [
+            %{
+              "name" => "openconfig-interfaces",
+              "organization" => "OpenConfig",
+              "version" => "3.0.0"
+            }
+          ],
+          "read_verified" => true,
+          "verified_paths" => ["/"]
+        })
+    }
+
+    assert {:ok, report} =
+             CapabilitiesProbe.record_relay_probe_result(target, relay_payload, nil,
+               persist_capability: fn _ -> :ok end
+             )
+
+    assert report["supported"] == true
+    assert report["read_verified"] == true
+    assert report["config_eligibility"] == "read_verified"
+    assert report["verified_paths"] == ["/"]
+
+    # Compliance.applicable_rules_for_revision filters by representation and scoped_gnmi coverage.
+    cli_pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "cisco-eos-mgmt-hardening"))
+
+    yang_scoped_rev = %Revision{
+      config_format: "yang_json_ietf",
+      config_kind: :scoped_gnmi,
+      scope_paths: [
+        %{"origin" => "openconfig", "path" => "/interfaces/interface[name=Ethernet1]/config"}
+      ]
+    }
+
+    assert Compliance.applicable_rules_for_revision(cli_pack.rules, yang_scoped_rev) == []
+
+    mixed_yang_rules = [
+      %{
+        "id" => "in-scope",
+        "match_kind" => "yang_path_exists",
+        "yang_path" => "/interfaces/interface[name=Ethernet1]/config/mtu"
+      },
+      %{
+        "id" => "out-of-scope",
+        "match_kind" => "yang_path_exists",
+        "yang_path" => "/system/config/hostname"
+      }
+    ]
+
+    assert [%{"id" => "in-scope"}] =
+             Compliance.applicable_rules_for_revision(mixed_yang_rules, yang_scoped_rev)
+
+    stanza_rules = [
+      %{
+        "id" => "stanza-mtu",
+        "scope" => "stanza",
+        "stanza_kind" => "interface",
+        "match_kind" => "yang_path_equals",
+        "yang_path" => "/config/mtu",
+        "value" => 9216
+      },
+      %{
+        "id" => "stanza-subif",
+        "scope" => "stanza",
+        "stanza_kind" => "interface",
+        "match_kind" => "yang_path_exists",
+        "yang_path" => "/subinterfaces/subinterface[index=0]/config"
+      }
+    ]
+
+    interface_stanzas = [
+      %{stanza_kind: "interface", yang_path: "/interfaces/interface[name=Ethernet1]"}
+    ]
+
+    assert [
+             %{
+               "id" => "stanza-mtu",
+               "target_stanza_paths" => ["/interfaces/interface[name=Ethernet1]"]
+             }
+           ] =
+             Compliance.applicable_rules_for_revision(
+               stanza_rules,
+               yang_scoped_rev,
+               interface_stanzas
+             )
+
+    mixed_scope_rev = %Revision{
+      config_format: "yang_json_ietf",
+      config_kind: :scoped_gnmi,
+      scope_paths: [
+        %{"origin" => "openconfig", "path" => "/interfaces/interface[name=Ethernet1]/config/mtu"},
+        %{
+          "origin" => "openconfig",
+          "path" => "/interfaces/interface[name=Ethernet2]/config/description"
+        }
+      ]
+    }
+
+    two_if_stanzas = [
+      %{
+        stanza_kind: "interface",
+        stanza_key: "Ethernet1",
+        yang_path: "/interfaces/interface[name=Ethernet1]",
+        body: Jason.encode!(%{"name" => "Ethernet1", "config" => %{"mtu" => 9216}})
+      },
+      %{
+        stanza_kind: "interface",
+        stanza_key: "Ethernet2",
+        yang_path: "/interfaces/interface[name=Ethernet2]",
+        body: Jason.encode!(%{"name" => "Ethernet2", "config" => %{"description" => "uplink"}})
+      }
+    ]
+
+    full_stanza_rule = [
+      %{
+        "id" => "stanza-mtu",
+        "title" => "Interface MTU 9216",
+        "severity" => "high",
+        "scope" => "stanza",
+        "stanza_kind" => "interface",
+        "requirement" => "required",
+        "mode" => "all",
+        "match_kind" => "yang_path_equals",
+        "yang_path" => "/config/mtu",
+        "value" => 9216
+      }
+    ]
+
+    scoped_rules =
+      Compliance.applicable_rules_for_revision(full_stanza_rule, mixed_scope_rev, two_if_stanzas)
+
+    assert [%{"target_stanza_paths" => ["/interfaces/interface[name=Ethernet1]"]}] = scoped_rules
+
+    assert {:ok, %{"status" => "compliant", "failed_count" => 0}} =
+             Compliance.evaluate("{}", two_if_stanzas, scoped_rules)
   end
 end

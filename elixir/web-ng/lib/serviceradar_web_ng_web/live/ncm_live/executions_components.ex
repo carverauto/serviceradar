@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents do
 
   use Phoenix.Component
 
+  import ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents, only: [transport_badge: 1]
   import ServiceRadarWebNGWeb.UIComponents, only: [ui_table_class: 1]
 
   alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
@@ -100,6 +101,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents do
               <tr>
                 <th>Device</th>
                 <th>Host</th>
+                <th>Transport</th>
                 <th>Canary</th>
                 <th>Phase</th>
                 <th>Attempts</th>
@@ -111,6 +113,20 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents do
               <tr :for={{dom_id, t} <- @selected_execution_targets} id={dom_id}>
                 <td class="font-mono text-xs">{t.device_uid}</td>
                 <td class="font-mono text-xs">{t.host}</td>
+                <td class="space-y-1">
+                  <.transport_badge
+                    transport_used={Map.get(t, :transport_used)}
+                    config_format={Map.get(t, :config_format) || "cli_text"}
+                  />
+                  <%= if get_in(Map.get(t, :metadata) || %{}, ["transport_reason"]) == "auto_fallback_ssh_needs_probe" do %>
+                    <div
+                      id={"ncm-target-needs-probe-#{t.id}"}
+                      class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700"
+                    >
+                      gNMI Candidate &mdash; Needs Probe
+                    </div>
+                  <% end %>
+                </td>
                 <td>{if(t.is_canary, do: "Yes", else: "No")}</td>
                 <td>{t.state}</td>
                 <td>{t.attempt_count}</td>

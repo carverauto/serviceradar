@@ -43,6 +43,8 @@ defmodule ServiceRadar.NetworkConfig.Stanza do
         :line_end,
         :body_hash,
         :body,
+        :yang_path,
+        :config_format,
         :facts
       ]
     end
@@ -81,6 +83,8 @@ defmodule ServiceRadar.NetworkConfig.Stanza do
       constraints allow_empty?: true, trim?: false
     end
 
+    attribute :yang_path, :string, allow_nil?: true, public?: true
+    attribute :config_format, :string, allow_nil?: false, default: "cli_text", public?: true
     attribute :facts, :map, allow_nil?: false, default: %{}, public?: true
 
     create_timestamp :inserted_at, type: :utc_datetime_usec

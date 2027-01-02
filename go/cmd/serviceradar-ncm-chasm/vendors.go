@@ -111,7 +111,7 @@ func (e *executor) lookupVendorProfile(vendorSyntax string) (vendorProfile, erro
 func showCommandFor(vendorSyntax string, p vendorProfile, configKind string) (string, error) {
 	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
 	switch strings.ToLower(strings.TrimSpace(configKind)) {
-	case "running":
+	case configKindRunning:
 		return p.ShowRunning, nil
 	case "startup":
 		if !p.SupportsStartup || p.ShowStartup == "" {

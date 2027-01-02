@@ -1,6 +1,6 @@
 defmodule ServiceRadar.NetworkConfig.Native do
   @moduledoc """
-  Rustler NIF bindings for `network-config-downparser` v1/v2.
+  Rustler NIF bindings for `network-config-downparser`.
 
   Callers should use `ServiceRadar.NetworkConfig.Downparser`,
   `ServiceRadar.NetworkConfig.Diff`, or `ServiceRadar.NetworkConfig.Compliance`.
@@ -31,6 +31,15 @@ defmodule ServiceRadar.NetworkConfig.Native do
   @spec parse_config_v2_json(String.t(), String.t() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
   def parse_config_v2_json(_body, _vendor_hint), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec parse_config_v3_json(String.t(), String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def parse_config_v3_json(_body, _config_format, _vendor_hint),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec diff_yang_json(String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def diff_yang_json(_from_body, _to_body), do: :erlang.nif_error(:nif_not_loaded)
 
   @spec normalize_content_hash(String.t(), String.t() | nil) ::
           {:ok, String.t()} | {:error, String.t()}

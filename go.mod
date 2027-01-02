@@ -31,6 +31,7 @@ require (
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.0
 	github.com/nats-io/nkeys v0.5.1
+	github.com/openconfig/gnmi v0.14.1
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/pion/logging v0.2.4
 	github.com/pion/rtcp v1.2.21

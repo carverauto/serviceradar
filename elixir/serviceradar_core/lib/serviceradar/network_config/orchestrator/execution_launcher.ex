@@ -1,8 +1,9 @@
 defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
   @moduledoc """
-  Validates, authorizes, snapshots approved templates, encrypts secret runtime
-  variables, and atomically creates `NcmExecution` and `NcmExecutionTarget`
-  rows.
+  Validates, authorizes, resolves per-target transport (failing fast on
+  explicit gNMI or missing eligibility), snapshots approved templates, encrypts
+  secret runtime variables, and atomically creates `NcmExecution` and
+  `NcmExecutionTarget` rows.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -10,18 +11,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadar.NetworkConfig.Diagnostic
+  alias ServiceRadar.NetworkConfig.GnmiPath
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetTransportValidator, as: Validator
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Script
   alias ServiceRadar.Repo
 
   @valid_kinds [:script, :diagnostic, :backup, :restore]
 
-  @doc """
-  Validate, authorize, split & encrypt secret variables, and atomically create
-  an `NcmExecution` plus its per-device `NcmExecutionTarget` rows.
-  """
   @spec launch_execution(map(), [map()], keyword()) ::
           {:ok, NcmExecution.t(), [NcmExecutionTarget.t()]} | {:error, term()}
   def launch_execution(attrs, devices, opts \\ []) when is_map(attrs) and is_list(devices) do
@@ -31,8 +31,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     with {:ok, kind} <- validate_kind(Map.get(attrs, :kind)),
          :ok <- authorize_launch(caller_actor, kind),
          {:ok, normalized_devices} <- validate_devices(devices, attrs),
-         {:ok, validated} <-
-           validate_kind_and_variables(kind, attrs, normalized_devices, system_actor),
+         {:ok, validated, resolved_devices} <-
+           validate_and_resolve(kind, attrs, normalized_devices, system_actor, opts),
          :ok <- authorize_rollback(caller_actor, validated.rollback_on_failure?),
          {:ok, canary_count, max_concurrency} <- validate_rollout_bounds(attrs) do
       approval_required? = validated.approval_required?
@@ -61,7 +61,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
              with {:ok, exec} <- NcmExecution.create(create_attrs, actor: caller_actor),
                   {:ok, exec} <- maybe_start_immediately(exec, approval_required?, caller_actor),
                   {:ok, targets} <-
-                    create_targets(exec, normalized_devices, canary_count, system_actor) do
+                    create_targets(
+                      exec,
+                      resolved_devices,
+                      canary_count,
+                      Map.get(validated, :compiled_scope_targets),
+                      system_actor
+                    ) do
                {exec, targets}
              else
                {:error, reason} -> Repo.rollback(reason)
@@ -80,11 +86,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
 
   defp authorize_launch(actor, kind) when is_map(actor) do
     case ExecutionKindPermission.permission_for_kind(kind) do
-      nil ->
-        {:error, :forbidden}
-
-      perm ->
-        if RBAC.has_permission?(actor, perm), do: :ok, else: {:error, :forbidden}
+      nil -> {:error, :forbidden}
+      perm -> if RBAC.has_permission?(actor, perm), do: :ok, else: {:error, :forbidden}
     end
   end
 
@@ -106,7 +109,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     |> Enum.reduce_while({:ok, [], MapSet.new()}, fn dev, {:ok, acc, seen} ->
       uid = Map.get(dev, :device_uid) || Map.get(dev, "device_uid")
       host = Map.get(dev, :host) || Map.get(dev, "host")
-      vendor = Map.get(dev, :vendor_syntax) || Map.get(dev, "vendor_syntax") || default_vendor
+      raw_vendor = Map.get(dev, :vendor_syntax) || Map.get(dev, "vendor_syntax") || default_vendor
 
       cond do
         not is_binary(uid) or String.trim(uid) == "" ->
@@ -118,18 +121,22 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
         not is_binary(host) or String.trim(host) == "" ->
           {:halt, {:error, {:missing_device_host, uid}}}
 
-        not ChasmCompiler.supported_vendor?(vendor) ->
-          {:halt, {:error, {:unsupported_vendor_syntax, vendor}}}
-
         true ->
+          vendor =
+            if is_binary(raw_vendor) and String.trim(raw_vendor) != "",
+              do: ChasmCompiler.normalize_vendor(raw_vendor),
+              else: "openconfig"
+
           entry = %{
             device_uid: String.trim(uid),
             host: String.trim(host),
-            vendor_syntax: String.downcase(String.trim(vendor)),
+            vendor_syntax: vendor,
             agent_id: Map.get(dev, :agent_id) || Map.get(dev, "agent_id"),
             gateway_id: Map.get(dev, :gateway_id) || Map.get(dev, "gateway_id"),
             partition: Map.get(dev, :partition) || Map.get(dev, "partition"),
-            pool_id: Map.get(dev, :pool_id) || Map.get(dev, "pool_id")
+            pool_id: Map.get(dev, :pool_id) || Map.get(dev, "pool_id"),
+            device_metadata:
+              Map.get(dev, :device_metadata) || Map.get(dev, "device_metadata") || %{}
           }
 
           {:cont, {:ok, [entry | acc], MapSet.put(seen, uid)}}
@@ -141,12 +148,25 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     end
   end
 
-  defp validate_kind_and_variables(:backup, attrs, devices, _actor) do
-    cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
+  defp validate_and_resolve(:backup, attrs, devices, _actor, opts) do
+    meta = Map.get(attrs, :metadata) || %{}
+    cfg_kind = meta["config_kind"] || "running"
+    requested = meta["transport"] || "ssh"
+    origin = GnmiPath.fetch_origin(meta, "gnmi_origin", "openconfig")
+    paths = meta["gnmi_paths"] || ["/"]
+
+    backup_meta =
+      meta
+      |> Map.put("config_kind", cfg_kind)
+      |> Map.put("gnmi_scope_targets", Enum.map(paths, &%{"origin" => origin, "path" => &1}))
 
     with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :backup),
          :ok <- reject_cross_kind_ids(attrs, :backup),
-         :ok <- validate_targets_config_kind(devices, cfg_kind) do
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :backup, requested, backup_meta, opts),
+         cli = Validator.cli_targets(resolved),
+         :ok <- Validator.validate_cli_vendors(cli),
+         :ok <- Validator.validate_targets_config_kind(cli, cfg_kind) do
       {:ok,
        %{
          variables: %{},
@@ -154,47 +174,72 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
          approval_required?: Map.get(attrs, :approval_required, false) == true,
          rollback_on_failure?: false,
          metadata: %{}
-       }}
+       }, resolved}
     end
   end
 
-  defp validate_kind_and_variables(:restore, attrs, devices, actor) do
+  defp validate_and_resolve(:restore, attrs, devices, actor, opts) do
     rev_id = Map.get(attrs, :restore_revision_id)
-    cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
+    meta = Map.get(attrs, :metadata) || %{}
 
     with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :restore),
          :ok <- reject_cross_kind_ids(attrs, :restore),
          true <- is_binary(rev_id) and rev_id != "",
-         :ok <- validate_targets_config_kind(devices, cfg_kind),
-         {:ok, %Revision{body: body, device_uid: rev_device_uid, vendor_syntax: rev_vendor}} <-
-           Revision.get_by_id(rev_id, actor: actor),
-         :ok <- validate_targets_restore_owner(devices, rev_device_uid, rev_vendor),
-         :ok <- validate_targets_restore(devices, body) do
+         {:ok, %Revision{} = rev} <- Revision.get_by_id(rev_id, actor: actor),
+         :ok <-
+           Validator.validate_targets_restore_owner(devices, rev.device_uid, rev.vendor_syntax),
+         is_yang = rev.config_format in ["yang_json_ietf", "yang_json"],
+         requested = if(is_yang, do: "gnmi", else: meta["transport"] || "ssh"),
+         origin = GnmiPath.fetch_origin(meta, "gnmi_origin", "openconfig"),
+         restore_scopes = restore_scope_targets(rev, origin),
+         merged_meta =
+           meta
+           |> Map.put_new("config_kind", to_string(rev.config_kind))
+           |> Map.put_new("scope_paths", rev.scope_paths || [])
+           |> Map.put("gnmi_scope_targets", restore_scopes)
+           |> then(&if(is_yang, do: Map.put(&1, "gnmi_encoding", "json_ietf"), else: &1)),
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :restore, requested, merged_meta, opts),
+         :ok <- Validator.validate_restore_by_format(is_yang, rev, resolved, merged_meta) do
+      exec_meta =
+        then(
+          %{"transport" => requested, "scope_paths" => rev.scope_paths || []},
+          &if(is_yang, do: Map.put(&1, "gnmi_encoding", "json_ietf"), else: &1)
+        )
+
       {:ok,
        %{
          variables: %{},
          secret_variables: %{},
          approval_required?: Map.get(attrs, :approval_required, false) == true,
          rollback_on_failure?: false,
-         metadata: %{}
-       }}
+         metadata: exec_meta
+       }, resolved}
     else
       false -> {:error, :missing_restore_revision_id}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp validate_kind_and_variables(:script, attrs, devices, actor) do
+  defp validate_and_resolve(:script, attrs, devices, actor, opts) do
     script_id = Map.get(attrs, :script_id)
     inputs = Map.get(attrs, :variables) || %{}
+    meta = Map.get(attrs, :metadata) || %{}
 
     with :ok <- reject_config_kind_if_present(attrs, :script),
          :ok <- reject_cross_kind_ids(attrs, :script),
          true <- is_binary(script_id) and script_id != "",
          {:ok, %Script{} = script} <- Script.get_by_id(script_id, actor: actor),
-         :ok <- validate_targets_match_syntaxes(devices, script.vendor_syntaxes),
-         :ok <- ChasmCompiler.validate_template_references(script.cli_template, script.variables),
-         {:ok, split} <- ChasmCompiler.validate_and_split_variables(script.variables, inputs) do
+         {:ok, split} <- ChasmCompiler.validate_and_split_variables(script.variables, inputs),
+         {:ok, compiled_scopes} <-
+           GnmiPayloads.compile_script_scope_targets(script, split.variables),
+         requested = Validator.requested_transport_for_exec_kind(script.execution_kind, meta),
+         script_meta = put_compiled_scope_targets(meta, compiled_scopes),
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :script, requested, script_meta, opts),
+         cli = Validator.cli_targets(resolved),
+         :ok <- Validator.validate_cli_vendors(cli),
+         :ok <- Validator.validate_script_targets(script, cli) do
       approval? = script.approval_required or Map.get(attrs, :approval_required, false) == true
 
       rollback? =
@@ -203,7 +248,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
           _ -> script.rollback_on_failure
         end
 
-      with :ok <- validate_script_rollback(rollback?, script, devices) do
+      with :ok <- Validator.validate_script_rollback(rollback?, script, cli) do
         normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
 
         {:ok,
@@ -212,19 +257,23 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
            secret_variables: split.secret_variables,
            approval_required?: approval?,
            rollback_on_failure?: rollback?,
+           compiled_scope_targets: compiled_scopes,
            metadata: %{
+             "execution_kind" => script.execution_kind,
              "pre_backup" => script.pre_backup,
              "post_backup" => script.post_backup,
              "timeout_seconds" => script.timeout_seconds,
              "template_snapshot" => %{
                "name" => script.name,
+               "execution_kind" => script.execution_kind,
                "cli_template" => script.cli_template,
+               "gnmi_operations" => script.gnmi_operations || [],
                "variables" => script.variables,
                "vendor_syntaxes" => normalized_syntaxes,
                "timeout_seconds" => script.timeout_seconds
              }
            }
-         }}
+         }, resolved}
       end
     else
       false -> {:error, :missing_script_id}
@@ -232,9 +281,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     end
   end
 
-  defp validate_kind_and_variables(:diagnostic, attrs, devices, actor) do
+  defp validate_and_resolve(:diagnostic, attrs, devices, actor, opts) do
     diag_id = Map.get(attrs, :diagnostic_id)
     inputs = Map.get(attrs, :variables) || %{}
+    meta = Map.get(attrs, :metadata) || %{}
 
     with :ok <- reject_config_kind_if_present(attrs, :diagnostic),
          :ok <- reject_cross_kind_ids(attrs, :diagnostic),
@@ -242,10 +292,21 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
          :ok <- reject_option_if_present(attrs, :rollback_on_failure, :diagnostic),
          true <- is_binary(diag_id) and diag_id != "",
          {:ok, %Diagnostic{} = diag} <- Diagnostic.get_by_id(diag_id, actor: actor),
-         :ok <- validate_targets_match_syntaxes(devices, diag.vendor_syntaxes),
-         :ok <- ChasmCompiler.validate_template_references(diag.cli_template, diag.variables),
          {:ok, split} <- ChasmCompiler.validate_and_split_variables(diag.variables, inputs),
-         :ok <- validate_diagnostic_for_devices(diag, devices, inputs) do
+         diag_origin = GnmiPath.resolve_origin(diag.gnmi_origin, "openconfig"),
+         {:ok, compiled_scopes} <-
+           GnmiPayloads.compile_diagnostic_scope_targets(diag, diag_origin, inputs),
+         requested = Validator.requested_transport_for_exec_kind(diag.execution_kind, meta),
+         diag_meta =
+           meta
+           |> Map.put_new("gnmi_origin", diag_origin)
+           |> Map.put_new("gnmi_encoding", diag.gnmi_encoding || "json_ietf")
+           |> put_compiled_scope_targets(compiled_scopes),
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :diagnostic, requested, diag_meta, opts),
+         cli = Validator.cli_targets(resolved),
+         :ok <- Validator.validate_cli_vendors(cli),
+         :ok <- Validator.validate_diagnostic_targets(diag, cli, inputs) do
       normalized_syntaxes = ChasmCompiler.normalize_vendor_list(diag.vendor_syntaxes || [])
 
       {:ok,
@@ -254,29 +315,48 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
          secret_variables: split.secret_variables,
          approval_required?: false,
          rollback_on_failure?: false,
+         compiled_scope_targets: compiled_scopes,
          metadata: %{
+           "execution_kind" => diag.execution_kind,
+           "gnmi_origin" => diag_origin,
            "timeout_seconds" => diag.timeout_seconds,
            "template_snapshot" => %{
              "name" => diag.name,
+             "execution_kind" => diag.execution_kind,
              "cli_template" => diag.cli_template,
+             "gnmi_origin" => diag_origin,
+             "gnmi_paths" => diag.gnmi_paths || [],
+             "gnmi_data_type" => diag.gnmi_data_type || "CONFIG",
+             "gnmi_encoding" => diag.gnmi_encoding || "json_ietf",
              "variables" => diag.variables,
              "vendor_syntaxes" => normalized_syntaxes,
              "timeout_seconds" => diag.timeout_seconds
            }
          }
-       }}
+       }, resolved}
     else
       false -> {:error, :missing_diagnostic_id}
       {:error, reason} -> {:error, reason}
     end
   end
 
+  defp restore_scope_targets(%Revision{scope_paths: [_ | _] = list}, _origin), do: list
+  defp restore_scope_targets(_rev, origin), do: [%{"origin" => origin, "path" => "/"}]
+
+  defp put_compiled_scope_targets(meta, [_ | _] = targets) do
+    default_origin = GnmiPath.fetch_origin(meta, "gnmi_origin", "openconfig")
+    first_origin = GnmiPath.fetch_origin(List.first(targets), "origin", default_origin)
+
+    meta
+    |> Map.put_new("gnmi_origin", first_origin)
+    |> Map.put("gnmi_scope_targets", targets)
+  end
+
+  defp put_compiled_scope_targets(meta, _), do: meta
+
   defp reject_config_kind_if_present(attrs, kind) do
     raw = Map.get(attrs, :config_kind) || get_in(attrs, [:metadata, "config_kind"])
-
-    if is_nil(raw),
-      do: :ok,
-      else: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
+    if is_nil(raw), do: :ok, else: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
   end
 
   defp reject_option_if_present(attrs, key, kind) do
@@ -314,79 +394,6 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     end
   end
 
-  defp validate_targets_restore_owner(devices, rev_device_uid, rev_vendor) do
-    Enum.reduce_while(devices, :ok, fn dev, :ok ->
-      cond do
-        dev.device_uid != rev_device_uid ->
-          {:halt, {:error, {:revision_device_mismatch, rev_device_uid, dev.device_uid}}}
-
-        dev.vendor_syntax != rev_vendor ->
-          {:halt, {:error, {:revision_vendor_mismatch, rev_vendor, dev.vendor_syntax}}}
-
-        true ->
-          {:cont, :ok}
-      end
-    end)
-  end
-
-  defp validate_script_rollback(false, _script, _devices), do: :ok
-
-  defp validate_script_rollback(true, %Script{pre_backup: false}, _devices),
-    do: {:error, :rollback_requires_pre_backup}
-
-  defp validate_script_rollback(true, %Script{pre_backup: true}, devices) do
-    Enum.reduce_while(devices, :ok, fn dev, :ok ->
-      case ChasmCompiler.validate_restore_vendor(dev.vendor_syntax) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp validate_targets_restore(devices, body) do
-    Enum.reduce_while(devices, :ok, fn dev, :ok ->
-      case ChasmCompiler.validate_restore(dev.vendor_syntax, body) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp validate_targets_config_kind(devices, cfg_kind) do
-    Enum.reduce_while(devices, :ok, fn dev, :ok ->
-      case ChasmCompiler.validate_config_kind(dev.vendor_syntax, cfg_kind) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp validate_targets_match_syntaxes(devices, allowed_syntaxes) do
-    normalized = ChasmCompiler.normalize_vendor_list(allowed_syntaxes || [])
-
-    case Enum.find(devices, &(&1.vendor_syntax not in normalized)) do
-      nil -> :ok
-      bad -> {:error, {:vendor_not_supported_by_template, bad.vendor_syntax}}
-    end
-  end
-
-  defp validate_diagnostic_for_devices(diag, devices, merged_inputs) do
-    devices
-    |> Enum.map(& &1.vendor_syntax)
-    |> Enum.uniq()
-    |> Enum.reduce_while(:ok, fn vendor, :ok ->
-      case ChasmCompiler.compile_diagnostic(
-             diag.cli_template,
-             diag.variables,
-             vendor,
-             merged_inputs
-           ) do
-        {:ok, _} -> {:cont, :ok}
-        {:error, errs} -> {:halt, {:error, errs}}
-      end
-    end)
-  end
-
   defp validate_rollout_bounds(attrs) do
     canary = Map.get(attrs, :canary_count, 1)
     max_conc = Map.get(attrs, :max_concurrency, 4)
@@ -405,33 +412,46 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
 
   defp maybe_start_immediately(exec, true, _actor), do: {:ok, exec}
 
-  defp maybe_start_immediately(exec, false, actor) do
-    NcmExecution.start_execution(exec, %{}, actor: actor)
-  end
+  defp maybe_start_immediately(exec, false, actor),
+    do: NcmExecution.start_execution(exec, %{}, actor: actor)
 
-  defp create_targets(execution, devices, canary_count, actor) do
+  defp create_targets(execution, devices, canary_count, compiled_scopes, actor) do
     devices
     |> Enum.with_index()
     |> Enum.reduce_while([], fn {dev, idx}, acc ->
+      res = dev.resolved_transport
+
       meta =
         %{}
         |> maybe_put("agent_id", dev.agent_id)
         |> maybe_put("gateway_id", dev.gateway_id)
         |> maybe_put("partition", dev.partition)
         |> maybe_put("pool_id", Map.get(dev, :pool_id))
+        |> Map.put("resolved_port", res.port)
+        |> Map.put("transport_reason", Atom.to_string(res.reason))
+        |> maybe_put("yang_models", if(res.yang_models != [], do: res.yang_models))
+        |> maybe_put("gnmi_version", res.gnmi_version)
 
-      attrs = %{
-        execution_id: execution.id,
-        device_uid: dev.device_uid,
-        host: dev.host,
-        vendor_syntax: dev.vendor_syntax,
-        is_canary: idx < canary_count,
-        next_run_at: DateTime.utc_now(),
-        metadata: meta
-      }
-
-      case NcmExecutionTarget.create(attrs, actor: actor) do
-        {:ok, target} -> {:cont, [target | acc]}
+      with {:ok, rollback_paths} <-
+             resolve_target_rollback_paths(execution, res.transport, compiled_scopes),
+           {:ok, target} <-
+             NcmExecutionTarget.create(
+               %{
+                 execution_id: execution.id,
+                 device_uid: dev.device_uid,
+                 host: dev.host,
+                 vendor_syntax: dev.vendor_syntax,
+                 transport_used: res.transport,
+                 config_format: res.config_format,
+                 rollback_paths: rollback_paths,
+                 is_canary: idx < canary_count,
+                 next_run_at: DateTime.utc_now(),
+                 metadata: meta
+               },
+               actor: actor
+             ) do
+        {:cont, [target | acc]}
+      else
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
@@ -440,6 +460,19 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
       list -> {:ok, Enum.reverse(list)}
     end
   end
+
+  defp resolve_target_rollback_paths(%NcmExecution{kind: :script}, "gnmi", [_ | _] = scopes),
+    do: {:ok, scopes}
+
+  defp resolve_target_rollback_paths(execution, "gnmi", _scopes) do
+    GnmiPayloads.resolve_template_rollback_paths(
+      execution.kind,
+      execution.metadata || %{},
+      execution.runtime_variables || %{}
+    )
+  end
+
+  defp resolve_target_rollback_paths(_execution, _transport, _scopes), do: {:ok, []}
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, val), do: Map.put(map, key, val)
