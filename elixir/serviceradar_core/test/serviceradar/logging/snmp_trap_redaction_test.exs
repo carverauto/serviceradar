@@ -490,6 +490,46 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
         do: assert(SecretRedaction.redact_snmp_trap(rec) == want)
   end
 
+  test "leaves non-SNMP JSON containing community URLs untouched while redacting genuine SNMP JSON" do
+    padding = String.duplicate("<span>example row text</span> ", 2_500)
+
+    large_details =
+      Jason.encode!(%{
+        "description" =>
+          padding <> "https://github.com/community-scripts/example?ref=docs&mode=view",
+        "status" => "running"
+      })
+
+    non_snmp_record = %{
+      "service_name" => "example-vm-check",
+      "details" => large_details,
+      "message" => "healthy"
+    }
+
+    assert SecretRedaction.redact_snmp_trap(non_snmp_record) == non_snmp_record
+
+    # Sibling genuine SNMP payloads must still be redacted even alongside large non-SNMP JSON.
+    for {field, value, expected_absent, expected_present} <- [
+          {"message", ~s({"event":"trap","snmp":{"community":"example-secret"}}),
+           "example-secret", "[REDACTED]"},
+          {"message", ~s({"note":"SNMP request refused, community name: example-secret"}),
+           "example-secret", "[REDACTED]"},
+          {"message", ~s({"note":"Community String=example-secret"}), "example-secret",
+           "[REDACTED]"},
+          {"details", ~s({"snmp_community":"example-secret"}), "example-secret", "[REDACTED]"}
+        ] do
+      record =
+        non_snmp_record
+        |> Map.put("extra_details", large_details)
+        |> Map.put(field, value)
+
+      redacted = SecretRedaction.redact_snmp_trap(record)
+      refute redacted[field] =~ expected_absent
+      assert redacted[field] =~ expected_present
+      assert redacted["extra_details"] == large_details
+    end
+  end
+
   test "hides a text that is too large for a pattern instead of raising" do
     # Longer than what a pattern can read of such names.
     names = "password " <> String.duplicate("a_", 1_000_000) <> "="

@@ -6,7 +6,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Notifications.Grouping
 
-  @serialized_markers ["community", "1.3.6.1.6.3.18.1.4.0"]
+  @serialized_marker_pattern ~r/snmp|1\.3\.6\.1\.6\.3\.18\.1\.4\.0|"community["\\]|community (?:name|string)/i
   @json_open ["{", "["]
   @ws [?\s, ?\t, ?\n, ?\r]
   @string_token ~r/"(?:[^"\\]++|\\.)*+"/s
@@ -24,8 +24,8 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   @spec candidate?(String.t()) :: boolean()
   def candidate?(text) do
-    :binary.match(text, @serialized_markers) != :nomatch and
-      :binary.match(text, @json_open) != :nomatch
+    :binary.match(text, @json_open) != :nomatch and
+      Regex.match?(@serialized_marker_pattern, text)
   end
 
   @spec serialized_form?(String.t()) :: boolean()
@@ -322,7 +322,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     len = stop - start
     slice = binary_part(text, start, len)
 
-    if markers_only? and :binary.match(slice, @serialized_markers) == :nomatch do
+    if markers_only? and not Regex.match?(@serialized_marker_pattern, slice) do
       scan_spans(text, stop, size, markers_only?, covered, acc)
     else
       case ExactJson.decode(slice) do

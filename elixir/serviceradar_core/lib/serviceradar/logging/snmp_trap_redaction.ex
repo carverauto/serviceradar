@@ -36,6 +36,10 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   # snmpTrapCommunity.0, in both spellings of a numeric OID.
   @snmp_trap_community_oids ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"]
 
+  # Single-pass ASCII case-insensitive pre-filters (no downcase copy on large JSON blobs).
+  @snmp_redaction_trigger ~r/snmp|1\.3\.6\.1\.6\.3\.18\.1\.4\.0|community (?:name|string)/i
+  @document_marker_pattern ~r/snmp|1\.3\.6\.1\.6\.3\.18\.1\.4\.0|group_|"community["\\]|community (?:name|string)/i
+
   # Where a record holds the text of a trap.
   @text_keys ["body", "message"]
   @plain_text_keys ["body", "message", "title", "description"]
@@ -60,42 +64,78 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   end
 
   defp document_candidate?(text) when is_binary(text) do
-    if String.starts_with?(String.trim_leading(text), ["{", "["]) do
-      lower = String.downcase(text)
-
-      String.contains?(lower, "snmp") or
-        String.contains?(lower, "community") or
-        String.contains?(lower, community_oid()) or
-        String.contains?(lower, "group_")
-    else
-      false
-    end
+    String.starts_with?(String.trim_leading(text), ["{", "["]) and
+      Regex.match?(@document_marker_pattern, text)
   end
+
+  defp may_need_snmp_redaction?(value) when is_binary(value),
+    do: Regex.match?(@snmp_redaction_trigger, value)
+
+  defp may_need_snmp_redaction?(value) when is_map(value) and not is_struct(value) do
+    Enum.any?(value, fn {key, nested} ->
+      may_need_snmp_redaction_key?(key) or may_need_snmp_redaction?(nested)
+    end)
+  end
+
+  defp may_need_snmp_redaction?([head | _] = value) when is_integer(head) do
+    case :unicode.characters_to_binary(value) do
+      text when is_binary(text) -> may_need_snmp_redaction?(text)
+      _ -> Enum.any?(value, &may_need_snmp_redaction?/1)
+    end
+  rescue
+    ArgumentError -> Enum.any?(value, &may_need_snmp_redaction?/1)
+  end
+
+  defp may_need_snmp_redaction?(value) when is_list(value),
+    do: Enum.any?(value, &may_need_snmp_redaction?/1)
+
+  defp may_need_snmp_redaction?(_value), do: false
+
+  defp may_need_snmp_redaction_key?(key) when is_binary(key),
+    do: Regex.match?(@snmp_redaction_trigger, key)
+
+  defp may_need_snmp_redaction_key?(key) when is_atom(key),
+    do: key |> Atom.to_string() |> may_need_snmp_redaction?()
+
+  defp may_need_snmp_redaction_key?(key) when is_list(key), do: may_need_snmp_redaction?(key)
+
+  defp may_need_snmp_redaction_key?(_key), do: false
 
   @doc false
   # Comes before the redaction of the text as such, which removes a community with a space or a
   # comma only in part, so that nothing knows the rest any more.
   @spec redact_record(term()) :: term()
   def redact_record(record) when is_map(record) and not is_struct(record) do
-    {decoded, encoded_originals} = decode_document_fields(record)
-    trap_texts = record_trap_texts(decoded)
+    if may_need_snmp_redaction?(record) do
+      {decoded, encoded_originals} = decode_document_fields(record)
+      trap_texts = record_trap_texts(decoded)
 
-    redacted =
-      decoded
-      |> redact_record_traps()
-      |> SnmpGroupKey.redact(decoded)
-      |> SnmpSerializedTrap.redact_all(&SecretRedaction.redact_snmp_body/1)
-      |> SnmpTrapCopies.redact_copies(trap_texts)
-      |> SecretRedaction.redact_snmp_body()
+      redacted =
+        decoded
+        |> redact_record_traps()
+        |> SnmpGroupKey.redact(decoded)
+        |> SnmpSerializedTrap.redact_all(&SecretRedaction.redact_snmp_body/1)
+        |> SnmpTrapCopies.redact_copies(trap_texts)
+        |> SecretRedaction.redact_snmp_value()
 
-    reencode_document_fields(redacted, decoded, encoded_originals)
+      reencode_document_fields(redacted, decoded, encoded_originals)
+    else
+      record
+    end
   end
 
   def redact_record(record) when is_binary(record) do
-    record |> SnmpGroupKey.redact(record) |> SecretRedaction.redact_snmp_body()
+    if may_need_snmp_redaction?(record) do
+      record |> SnmpGroupKey.redact(record) |> SecretRedaction.redact_snmp_body()
+    else
+      record
+    end
   end
 
-  def redact_record(record) when is_list(record), do: Enum.map(record, &redact_record/1)
+  def redact_record(record) when is_list(record) do
+    if may_need_snmp_redaction?(record), do: Enum.map(record, &redact_record/1), else: record
+  end
+
   def redact_record(record), do: record
 
   defp record_trap_texts(decoded) do
