@@ -26,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewMtrOverlay do
   end
 
   @doc """
-  Pushes the current MTR path edges to the God View hook. A failed topology
+  Pushes the current MTR path edges to the ServiceRadar Atlas hook. A failed topology
   graph read is shown as a flash rather than drawn as an empty layer.
   """
   def push_path_data(socket) do
@@ -66,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewMtrOverlay do
         {:ok, Enum.map(paths, &Map.take(&1, @path_fields))}
 
       {:error, reason} ->
-        Logger.warning("God View MTR path read failed: #{inspect(reason)}")
+        Logger.warning("Atlas MTR path read failed: #{inspect(reason)}")
         :error
     end
   end

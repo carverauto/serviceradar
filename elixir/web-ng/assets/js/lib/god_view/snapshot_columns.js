@@ -30,7 +30,7 @@ function rowSplit(table) {
   while (nodes < rowCount && Number(rowType[nodes]) === 0) nodes += 1
   for (let row = nodes; row < rowCount; row += 1) {
     if (Number(rowType[row]) !== 1) {
-      throw new Error(`god view snapshot is not node-first at row ${row}`)
+      throw new Error(`Atlas snapshot is not node-first at row ${row}`)
     }
   }
   return {nodeCount: nodes, edgeCount: rowCount - nodes}

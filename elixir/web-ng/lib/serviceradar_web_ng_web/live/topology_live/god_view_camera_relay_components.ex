@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents do
           <div>
             <div class="text-sm font-semibold">Topology Camera Viewer</div>
             <div class="text-xs text-sr-muted">
-              Opened from a God-View camera-capable node.
+              Opened from an Atlas camera-capable node.
             </div>
           </div>
           <div class="flex items-center gap-2">

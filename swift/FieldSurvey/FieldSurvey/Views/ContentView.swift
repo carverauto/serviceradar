@@ -622,7 +622,7 @@ public struct SurveyView: View {
         if pipelineControlActive {
             return backendStreamingEnabled ? "Stop Live Stream" : "Stop Sidekick Preview"
         }
-        return backendStreamingEnabled ? "Stream to God-View" : "Start Sidekick Preview"
+        return backendStreamingEnabled ? "Stream to Atlas" : "Start Sidekick Preview"
     }
 
     private var hasLivePreviewData: Bool {

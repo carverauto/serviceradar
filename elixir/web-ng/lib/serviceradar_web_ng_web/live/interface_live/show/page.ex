@@ -263,7 +263,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
                       Internet Egress Designation
                     </h2>
                     <p class="text-xs text-sr-muted mt-0.5">
-                      Manually designate this interface as an Internet egress for Dgraph inside-to-outside stitching and God View.
+                      Manually designate this interface as an Internet egress for Dgraph inside-to-outside stitching and ServiceRadar Atlas.
                     </p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">

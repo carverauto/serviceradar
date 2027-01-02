@@ -34,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
   end
 
   @doc """
-  Pushes the current inside-to-outside Internet egress graph to the God View
+  Pushes the current inside-to-outside Internet egress graph to the ServiceRadar Atlas
   hook, caching the normalized payload for 10 seconds on the LiveView socket.
   Returns a graceful empty payload when the graph store is unavailable, and
   surfaces unexpected graph read errors via flash.
@@ -103,12 +103,12 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
         {:ok, @empty_payload}
 
       {:error, reason} ->
-        Logger.warning("God View Horizon egress read failed: #{inspect(reason)}")
+        Logger.warning("Atlas Horizon egress read failed: #{inspect(reason)}")
         :error
     end
   rescue
     error ->
-      Logger.warning("God View Horizon egress read raised: #{Exception.message(error)}")
+      Logger.warning("Atlas Horizon egress read raised: #{Exception.message(error)}")
       :error
   end
 
@@ -271,7 +271,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewHorizonEgressOverlay do
     end
   rescue
     error ->
-      Logger.warning("God View BMP session load raised: #{Exception.message(error)}")
+      Logger.warning("Atlas BMP session load raised: #{Exception.message(error)}")
       []
   end
 
