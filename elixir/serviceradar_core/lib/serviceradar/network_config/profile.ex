@@ -57,6 +57,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :target_query,
         :vendor_syntax,
         :config_kinds,
+        :capture_implicit_defaults,
         :schedule_cron,
         :transport,
         :port,
@@ -90,6 +91,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :target_query,
         :vendor_syntax,
         :config_kinds,
+        :capture_implicit_defaults,
         :schedule_cron,
         :transport,
         :port,
@@ -273,6 +275,11 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     attribute :config_kinds, {:array, :string},
       allow_nil?: false,
       default: ["running"],
+      public?: true
+
+    attribute :capture_implicit_defaults, :boolean,
+      allow_nil?: false,
+      default: false,
       public?: true
 
     attribute :schedule_cron, :string, allow_nil?: false, default: "0 */6 * * *", public?: true

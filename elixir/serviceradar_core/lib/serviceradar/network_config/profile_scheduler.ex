@@ -134,6 +134,7 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
         "profile_name" => profile.name,
         "config_kind" => kind,
         "transport" => profile.transport,
+        "capture_implicit_defaults" => profile.capture_implicit_defaults == true,
         "port" => profile.port,
         "gnmi_encoding" => profile.gnmi_encoding,
         "gnmi_origin" => profile.gnmi_origin,

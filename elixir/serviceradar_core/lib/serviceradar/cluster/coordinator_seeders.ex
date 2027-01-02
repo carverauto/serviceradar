@@ -29,6 +29,7 @@ defmodule ServiceRadar.Cluster.CoordinatorSeeders do
       endpoint_inventory_addon_package_seeder_child(),
       anomaly_addon_profile_seeder_child(),
       ncm_compliance_pack_seeder_child(),
+      ncm_cue_pack_seeder_child(),
       retired_producer_schedule_cleaner_child()
     ]
   end
@@ -186,6 +187,12 @@ defmodule ServiceRadar.Cluster.CoordinatorSeeders do
   defp ncm_compliance_pack_seeder_child do
     if enabled?(:seeders_enabled, true) do
       ServiceRadar.NetworkConfig.CompliancePackSeeder
+    end
+  end
+
+  defp ncm_cue_pack_seeder_child do
+    if enabled?(:seeders_enabled, true) do
+      ServiceRadar.NetworkConfig.CuePackSeeder
     end
   end
 

@@ -1314,6 +1314,16 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           description:
             "Restore or roll back device configurations from verbatim stored revisions and approve fleet NCM rollouts.",
           default_roles: @admin_roles
+        },
+        %{
+          key: "ncm.cue_packs.manage",
+          section: "ncm",
+          resource: "ncm.cue_packs",
+          action: "manage",
+          label: "Manage NCM CUE packs",
+          description:
+            "Upload, validate, activate, deactivate, and manage vendor CUE IR projection packs.",
+          default_roles: @admin_roles
         }
       ]
     },

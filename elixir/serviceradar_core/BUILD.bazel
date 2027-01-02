@@ -1141,6 +1141,7 @@ _TEST_RUNTIME_DATA = glob(
     "//addons/trapd:trapd_manifest",
     "//addons/workload-identity:workload_identity_manifest",
     "//go/pkg/agent:addonconfig_contract_fixtures",
+    "//go/cmd/serviceradar-cue-eval:serviceradar-cue-eval",
     "//go/cmd/serviceradar-ncm-chasm:vendors.json",
 ]
 

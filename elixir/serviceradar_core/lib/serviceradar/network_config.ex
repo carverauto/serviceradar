@@ -31,6 +31,8 @@ defmodule ServiceRadar.NetworkConfig do
     resource ServiceRadar.NetworkConfig.CompliancePack
     resource ServiceRadar.NetworkConfig.ComplianceResult
     resource ServiceRadar.NetworkConfig.DeviceGnmiCapability
+    resource ServiceRadar.NetworkConfig.CuePack
+    resource ServiceRadar.NetworkConfig.DeviceIrSnapshot
   end
 
   authorization do

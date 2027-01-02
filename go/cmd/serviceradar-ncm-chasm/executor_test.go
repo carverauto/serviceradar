@@ -806,7 +806,7 @@ func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
 			VendorSyntax: vendor,
 			ConfigKind:   "running",
 		}
-		if _, err := buildBuiltinMachine(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0)), 60); err != nil {
+		if _, _, err := buildBuiltinMachine(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0)), 60); err != nil {
 			t.Fatalf("built-in FSM for %s failed to compile: %v", vendor, err)
 		}
 	}
@@ -1242,7 +1242,7 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
 		}
-		m, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60)
+		m, _, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60, false)
 		if err != nil {
 			t.Fatalf("expected %s startup machine to succeed, got %v", vendor, err)
 		}
@@ -1290,7 +1290,7 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
 		}
-		if _, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60); err == nil || err.Error() != want {
+		if _, _, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60, false); err == nil || err.Error() != want {
 			t.Fatalf("buildBuiltinBackupMachine(%s, startup): expected %q, got %v", vendor, want, err)
 		}
 		req := commandRequest{
@@ -1701,7 +1701,7 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 	if err != nil {
 		t.Fatalf("lookupVendorProfile: %v", err)
 	}
-	m, err := buildBuiltinBackupMachine("cisco_ios", p, "running", p.PromptRegex, 180)
+	m, _, err := buildBuiltinBackupMachine("cisco_ios", p, "running", p.PromptRegex, 180, false)
 	if err != nil {
 		t.Fatalf("buildBuiltinBackupMachine: %v", err)
 	}
@@ -2009,4 +2009,154 @@ func TestEnableModeElevatesRedactsAndFailsOnBadEnablePassword(t *testing.T) {
 	if strings.Contains(badRes.Error, wrongEnableSecret) || strings.Contains(badRes.TraceRedacted, wrongEnableSecret) {
 		t.Fatalf("bad enable password leaked into result: err=%q trace=%q", badRes.Error, badRes.TraceRedacted)
 	}
+}
+
+func TestCaptureImplicitDefaultsExecutesShowRunningAllAndPropagatesToRelayChunks(t *testing.T) {
+	cfg, key := testConfigWithKey(t)
+	const synthConfig = "hostname leaf01.example.net\nservice password-encryption\n"
+
+	for _, tc := range []struct {
+		vendor      string
+		prompt      string
+		disablePage string
+		wantCmd     string
+	}{
+		{vendor: "cisco_ios", prompt: "leaf01#", disablePage: "terminal length 0", wantCmd: "show running-config all"},
+		{vendor: "cisco_nxos", prompt: "nx01#", disablePage: "terminal length 0", wantCmd: "show running-config all"},
+		{vendor: "arista_eos", prompt: "eos01#", disablePage: "terminal length 0", wantCmd: "show running-config all"},
+		{vendor: "juniper_junos", prompt: "netops@cr01>", disablePage: "set cli screen-length 0", wantCmd: "show configuration | display inheritance | no-more"},
+	} {
+		t.Run(tc.vendor, func(t *testing.T) {
+			var observedCmd atomic.Value
+			exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+				return newFakeDevice(t, "", func(cmd string, out io.Writer) {
+					trimmed := strings.TrimSpace(cmd)
+					switch trimmed {
+					case "":
+						_, _ = io.WriteString(out, tc.prompt+"\n")
+					case tc.disablePage:
+						_, _ = io.WriteString(out, tc.disablePage+"\n"+tc.prompt+"\n")
+					case tc.wantCmd:
+						observedCmd.Store(trimmed)
+						_, _ = io.WriteString(out, tc.wantCmd+"\n"+synthConfig+tc.prompt+"\n")
+					}
+				}), nil
+			})
+			exec.clock = nil
+
+			req := commandRequest{
+				ReturnID:                "ret-implicit-" + tc.vendor,
+				Operation:               "backup",
+				DeviceUID:               "sr:implicit-1",
+				Host:                    "192.0.2.90",
+				ConfigKind:              "running",
+				VendorSyntax:            tc.vendor,
+				CaptureImplicitDefaults: true,
+				SealedSecrets:           mustSeal(t, key, "ret-implicit-"+tc.vendor, secretBundle{Username: "u", Password: "p"}),
+			}
+			payload, _ := json.Marshal(req)
+			res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+			if res.Status != testSucceeded {
+				t.Fatalf("%s: expected succeeded, got %s (%s)", tc.vendor, res.Status, res.Error)
+			}
+			if gotCmd, _ := observedCmd.Load().(string); gotCmd != tc.wantCmd {
+				t.Fatalf("%s: expected command %q, got %q", tc.vendor, tc.wantCmd, gotCmd)
+			}
+			if !res.IncludesImplicitDefaults {
+				t.Fatalf("%s: expected IncludesImplicitDefaults=true on executionResult", tc.vendor)
+			}
+			if res.Body != synthConfig {
+				t.Fatalf("%s: expected verbatim body %q, got %q", tc.vendor, synthConfig, res.Body)
+			}
+
+			s := newSpool(1, nil)
+			if err := enqueueChunkedForTest(s, res, defaultRawChunkBytes); err != nil {
+				t.Fatalf("%s: enqueueChunkedForTest: %v", tc.vendor, err)
+			}
+			frames, _ := s.after(0)
+			if len(frames) != 1 {
+				t.Fatalf("%s: expected 1 relay chunk, got %d", tc.vendor, len(frames))
+			}
+			var chunk relayChunk
+			if err := json.Unmarshal(frames[0].GetPayload(), &chunk); err != nil {
+				t.Fatalf("%s: unmarshal chunk: %v", tc.vendor, err)
+			}
+			if !chunk.IncludesImplicitDefaults {
+				t.Fatalf("%s: expected IncludesImplicitDefaults=true on relayChunk", tc.vendor)
+			}
+		})
+	}
+
+	// Vendors without show_running_all, startup config kind, and capture_implicit_defaults=false
+	// fall back cleanly with IncludesImplicitDefaults=false.
+	t.Run("fallbacks", func(t *testing.T) {
+		profiles := loadVendorCatalog()
+		if len(profiles) != 7 {
+			t.Fatalf("expected 7 supported SSH vendors, got %d", len(profiles))
+		}
+		if cmd, inc, err := showCommandForWithOptions("vyos", profiles["vyos"], "running", true); err != nil || inc || cmd != "show configuration commands | no-more" {
+			t.Fatalf("vyos fallback mismatch: cmd=%q inc=%v err=%v", cmd, inc, err)
+		}
+		if cmd, inc, err := showCommandForWithOptions("cisco_ios", profiles["cisco_ios"], "startup", true); err != nil || inc || cmd != "show startup-config" {
+			t.Fatalf("cisco_ios startup fallback mismatch: cmd=%q inc=%v err=%v", cmd, inc, err)
+		}
+		if cmd, inc, err := showCommandForWithOptions("cisco_ios", profiles["cisco_ios"], "running", false); err != nil || inc || cmd != "show running-config" {
+			t.Fatalf("cisco_ios default running mismatch: cmd=%q inc=%v err=%v", cmd, inc, err)
+		}
+	})
+
+	t.Run("custom_fsm_preserves_show_running", func(t *testing.T) {
+		customFSM := `{
+			"name": "custom-ios-backup",
+			"parameters": {"default_timeout_ms": 5000, "global_timeout_ms": 15000},
+			"state": [
+				{
+					"name": "Start",
+					"send_first": "\n",
+					"mode": "C_SEQUENCE",
+					"case": [
+						{"regexp": "#\\s*$", "send": "terminal length 0\n"},
+						{"regexp": "#\\s*$", "send": "show running-config\n"},
+						{"regexp": "#\\s*$", "result": "R_SUCCESS", "result_message": "custom backup complete", "goto": "End"}
+					]
+				}
+			]
+		}`
+		exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+			return newFakeDevice(t, "", func(cmd string, out io.Writer) {
+				switch strings.TrimSpace(cmd) {
+				case "":
+					_, _ = io.WriteString(out, "leaf01#\n")
+				case testDisablePaging:
+					_, _ = io.WriteString(out, "terminal length 0\nleaf01#\n")
+				case testShowRunning:
+					_, _ = io.WriteString(out, "show running-config\n"+synthConfig+"leaf01#\n")
+				}
+			}), nil
+		})
+		exec.clock = nil
+
+		req := commandRequest{
+			ReturnID:                "ret-custom-implicit",
+			Operation:               "backup",
+			DeviceUID:               "sr:custom-1",
+			Host:                    "192.0.2.91",
+			ConfigKind:              "running",
+			VendorSyntax:            "cisco_ios",
+			FSMJSON:                 customFSM,
+			CaptureImplicitDefaults: true,
+			SealedSecrets:           mustSeal(t, key, "ret-custom-implicit", secretBundle{Username: "u", Password: "p"}),
+		}
+		payload, _ := json.Marshal(req)
+		res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+		if res.Status != testSucceeded {
+			t.Fatalf("custom backup FSM failed: %s", res.Error)
+		}
+		if res.IncludesImplicitDefaults {
+			t.Fatalf("expected IncludesImplicitDefaults=false for custom backup FSM")
+		}
+		if res.Body != synthConfig {
+			t.Fatalf("custom backup body mismatch: got %q want %q", res.Body, synthConfig)
+		}
+	})
 }

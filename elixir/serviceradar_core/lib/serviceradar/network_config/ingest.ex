@@ -8,6 +8,10 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
   Drift comparisons use the device, configuration kind, format and scope.
   CLI header normalization and YANG canonicalization affect hashing only.
+
+  After persistence, ingest attempts a separate `IrProjector` projection
+  when a CUE worker is available. A missing active pack or a projection
+  error leaves the backup intact.
   Stored `body` text stays 100% verbatim and unaltered so rollbacks never break
   AAA/SNMP/BGP/TACACS/local secrets. On rollback (`A -> B -> A`), revision `A`
   is reused without overwriting its original `retrieved_at` while a new capture
@@ -16,12 +20,16 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.CueEvalPool
   alias ServiceRadar.NetworkConfig.Downparser
   alias ServiceRadar.NetworkConfig.Ingest.Persistence
   alias ServiceRadar.NetworkConfig.InterfaceFact
+  alias ServiceRadar.NetworkConfig.IrProjector
   alias ServiceRadar.NetworkConfig.Projector
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.Repo
+
+  require Logger
 
   @type submit_result ::
           {:ok, :unchanged, Revision.t()}
@@ -47,6 +55,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     parser = Keyword.get(opts, :parser)
     projector = Keyword.get(opts, :projector, &Projector.project/3)
     evaluate_compliance? = Keyword.get(opts, :evaluate_compliance?, is_nil(parser))
+    evaluate_ir? = Keyword.get(opts, :evaluate_ir?, is_nil(parser))
+    ir_projector = Keyword.get(opts, :ir_projector)
 
     device_uid = required(attrs, :device_uid)
     kind = config_kind(attrs)
@@ -60,6 +70,10 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     body = Map.get(attrs, :body) || Map.get(attrs, "body") || ""
     return_id = Map.get(attrs, :return_id) || Map.get(attrs, "return_id")
     explicit_now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at")
+
+    includes_implicit_defaults? =
+      Map.get(attrs, :includes_implicit_defaults) == true or
+        Map.get(attrs, "includes_implicit_defaults") == true
 
     with {:ok, parsed} <- parse_payload(body, cfg_format, vendor_hint, parser) do
       parsed =
@@ -85,6 +99,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
             now,
             parsed,
             evaluate_compliance?,
+            includes_implicit_defaults?,
             actor
           )
         end)
@@ -101,6 +116,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                    capture_id,
                    actor
                  ) do
+            :ok = maybe_project_ir(evaluate_ir?, ir_projector, revision, actor)
             {:ok, :created, revision, parsed.facts}
           end
 
@@ -115,6 +131,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                    capture_id,
                    actor
                  ) do
+            :ok = maybe_project_ir(evaluate_ir?, ir_projector, reconciled, actor)
             {:ok, :reprojected, reconciled, parsed.facts}
           end
 
@@ -129,6 +146,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                    capture_id,
                    actor
                  ) do
+            :ok = maybe_project_ir(evaluate_ir?, ir_projector, reconciled, actor)
             {:ok, :unchanged, reconciled}
           end
 
@@ -164,6 +182,39 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   defp maybe_project(_kind, _projector, _device_uid, _revision, _facts, _capture_id, _actor),
     do: :ok
 
+  defp maybe_project_ir(false, _ir_projector, _revision, _actor), do: :ok
+
+  defp maybe_project_ir(true, custom_projector, revision, actor)
+       when is_function(custom_projector, 2) do
+    run_ir_projector(custom_projector, revision, actor)
+  end
+
+  defp maybe_project_ir(true, nil, revision, actor) do
+    if CueEvalPool.available?() do
+      run_ir_projector(&IrProjector.project_revision/2, revision, actor)
+    else
+      :ok
+    end
+  end
+
+  defp run_ir_projector(projector_fn, revision, actor) do
+    case projector_fn.(revision, actor: actor) do
+      {:ok, _} ->
+        :ok
+
+      {:ok, _, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("NCM CUE IR projection skipped on ingest",
+          device_uid: revision.device_uid,
+          reason: inspect(reason)
+        )
+
+        :ok
+    end
+  end
+
   @doc """
   What a resubmission of an already-recorded body should do.
   """
@@ -173,7 +224,18 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   def resume_action([], []), do: :unchanged
   def resume_action([], [_ | _]), do: :reproject
 
-  defp run_tx(return_id, attrs, device_uid, kind, body, now, parsed, evaluate_compliance?, actor) do
+  defp run_tx(
+         return_id,
+         attrs,
+         device_uid,
+         kind,
+         body,
+         now,
+         parsed,
+         evaluate_compliance?,
+         includes_implicit_defaults?,
+         actor
+       ) do
     case Persistence.existing_capture_for_return(return_id, actor) do
       {:ok, capture, %Revision{} = existing} ->
         reconcile_replayed_capture_tx(
@@ -182,6 +244,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
           body,
           parsed,
           evaluate_compliance?,
+          includes_implicit_defaults?,
           actor
         )
 
@@ -207,6 +270,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                 now,
                 parsed,
                 evaluate_compliance?,
+                includes_implicit_defaults?,
                 actor
               )
             else
@@ -219,6 +283,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                 now,
                 parsed,
                 evaluate_compliance?,
+                includes_implicit_defaults?,
                 actor
               )
             end
@@ -229,11 +294,28 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp reconcile_replayed_capture_tx(capture, existing, body, parsed, evaluate_compliance?, actor) do
+  defp reconcile_replayed_capture_tx(
+         capture,
+         existing,
+         body,
+         parsed,
+         evaluate_compliance?,
+         includes_implicit_defaults?,
+         actor
+       ) do
     verified_at = existing.last_verified_at || capture.captured_at
 
-    with {:ok, reconciled, stanzas} <-
-           Persistence.reconcile_stanzas(existing, body, parsed, verified_at, actor),
+    with {:ok, upgraded} <-
+           Persistence.maybe_upgrade_implicit_defaults(
+             existing,
+             includes_implicit_defaults?,
+             verified_at,
+             actor
+           ),
+         {:ok, upgraded} <-
+           Persistence.maybe_reconcile_vendor_syntax(upgraded, parsed, verified_at, actor),
+         {:ok, reconciled, stanzas} <-
+           Persistence.reconcile_stanzas(upgraded, body, parsed, verified_at, actor),
          :ok <-
            Persistence.maybe_evaluate_compliance(
              evaluate_compliance?,
@@ -267,11 +349,14 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          now,
          parsed,
          evaluate_compliance?,
+         includes_implicit_defaults?,
          actor
        ) do
     with {:ok, verified} <-
-           Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
+           Persistence.touch_or_upgrade_verified(latest, includes_implicit_defaults?, now, actor),
          {:ok, verified} <- Persistence.maybe_mark_secrets_masked(verified, parsed, actor),
+         {:ok, verified} <-
+           Persistence.maybe_reconcile_vendor_syntax(verified, parsed, now, actor),
          {:ok, reconciled, stanzas} <-
            Persistence.reconcile_stanzas(verified, body, parsed, now, actor),
          :ok <-
@@ -321,6 +406,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          now,
          parsed,
          evaluate_compliance?,
+         includes_implicit_defaults?,
          actor
        ) do
     create_attrs = %{
@@ -339,11 +425,21 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
       external_revision_id: Map.get(parsed, :external_revision_id),
       yang_models: Map.get(parsed, :yang_models, []),
       scope_paths: Map.get(parsed, :scope_paths, []),
-      stanza_count: length(parsed.stanzas)
+      stanza_count: length(parsed.stanzas),
+      includes_implicit_defaults: includes_implicit_defaults?
     }
 
     with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
          {:ok, revision} <- Persistence.maybe_mark_secrets_masked(revision, parsed, actor),
+         {:ok, revision} <-
+           Persistence.maybe_upgrade_implicit_defaults(
+             revision,
+             includes_implicit_defaults?,
+             now,
+             actor
+           ),
+         {:ok, revision} <-
+           Persistence.maybe_reconcile_vendor_syntax(revision, parsed, now, actor),
          {:ok, {lines_added, lines_removed}} <-
            Persistence.compute_diff_counts(latest, revision.body),
          {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),
@@ -393,7 +489,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         {:ok,
          %{
            content_hash: out.content_hash,
-           vendor_syntax: out.vendor_syntax,
+           vendor_syntax: Persistence.resolve_vendor_syntax(out.vendor_syntax, vendor_hint),
            parser_version: out.parser_version,
            facts: out.interface_facts,
            stanzas: out.stanzas

@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.fortinet-fortios",
+  "name": "fortinet-fortios-ir",
+  "version": "1.0.0",
+  "description": "Fortinet FortiOS brace/config-edit AST to #DeviceConfig IR projection, hygiene/CVE rules, and CLI egress renderer.",
+  "vendor_syntax": "fortinet_fortios",
+  "syntax_family": "brace",
+  "egress_format": "cli",
+  "entrypoint": "pack.cue"
+}

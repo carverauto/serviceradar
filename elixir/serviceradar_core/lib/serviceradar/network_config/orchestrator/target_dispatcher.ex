@@ -20,7 +20,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
   def preview_command(%NcmExecution{} = execution, %NcmExecutionTarget{} = target, opts) do
     with {:ok, assignment} <- CommandBuilder.resolve_assignment(execution, target, opts),
          {:ok, command, _deadline, _cred_meta} <-
-           CommandBuilder.build_command(execution, target, assignment, opts) do
+           build_command(execution, target, assignment, opts) do
       {:ok, command}
     end
   end
@@ -176,7 +176,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
     with {:ok, assignment} <- tag_err(CommandBuilder.resolve_assignment(exec, target, opts), :pre),
          {:ok, command, deadline, cred_meta} <-
-           tag_err(CommandBuilder.build_command(exec, target, assignment, opts), :pre),
+           tag_err(build_command(exec, target, assignment, opts), :pre),
          meta =
            (target.metadata || %{})
            |> Map.merge(cred_meta)
@@ -455,6 +455,29 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
         NcmExecutionTarget.record_dispatch(persisted, attrs, actor: actor)
     end
   end
+
+  defp build_command(execution, target, assignment, opts) do
+    with {:ok, command, deadline, cred_meta} <-
+           CommandBuilder.build_command(execution, target, assignment, opts) do
+      maybe_put_capture_implicit_defaults(command, execution.metadata, deadline, cred_meta)
+    end
+  end
+
+  defp maybe_put_capture_implicit_defaults(
+         %{operation: "backup"} = command,
+         %{"capture_implicit_defaults" => true},
+         deadline,
+         cred_meta
+       ) do
+    command = Map.put(command, :capture_implicit_defaults, true)
+
+    with :ok <- ReturnDispatcher.validate_payload_size(command) do
+      {:ok, command, deadline, cred_meta}
+    end
+  end
+
+  defp maybe_put_capture_implicit_defaults(command, _metadata, deadline, cred_meta),
+    do: {:ok, command, deadline, cred_meta}
 
   defp definite_unpublish_error?({:jetstream, _}), do: true
   defp definite_unpublish_error?(reason), do: TargetLifecycle.permanent_dispatch_error?(reason)

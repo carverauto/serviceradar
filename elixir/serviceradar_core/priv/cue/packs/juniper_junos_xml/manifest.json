@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.juniper-junos-xml",
+  "name": "juniper-junos-xml-ir",
+  "version": "1.0.0",
+  "description": "Juniper Junos XML AST to #DeviceConfig IR projection, hygiene/CVE rules, and NETCONF XML egress renderer.",
+  "vendor_syntax": "juniper_junos",
+  "syntax_family": "xml",
+  "egress_format": "xml",
+  "entrypoint": "pack.cue"
+}

@@ -41,6 +41,26 @@ defmodule ServiceRadar.NetworkConfig.Native do
           {:ok, String.t()} | {:error, String.t()}
   def diff_yang_json(_from_body, _to_body), do: :erlang.nif_error(:nif_not_loaded)
 
+  @spec parse_to_ast_json(String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def parse_to_ast_json(_body, _syntax_family), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec parse_to_ast(String.t(), String.t() | atom()) ::
+          {:ok, map()} | {:error, String.t()}
+  def parse_to_ast(body, syntax_family)
+      when is_binary(body) and (is_binary(syntax_family) or is_atom(syntax_family)) do
+    family = if is_atom(syntax_family), do: Atom.to_string(syntax_family), else: syntax_family
+
+    with {:ok, json} <- parse_to_ast_json(body, family),
+         {:ok, decoded} when is_map(decoded) <- Jason.decode(json) do
+      {:ok, decoded}
+    else
+      {:error, reason} when is_binary(reason) -> {:error, reason}
+      {:error, reason} -> {:error, Exception.message(reason)}
+      other -> {:error, "unexpected AST decode result: #{inspect(other)}"}
+    end
+  end
+
   @spec normalize_content_hash(String.t(), String.t() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
   def normalize_content_hash(_body, _vendor_hint), do: :erlang.nif_error(:nif_not_loaded)
@@ -58,4 +78,8 @@ defmodule ServiceRadar.NetworkConfig.Native do
           {:ok, String.t()} | {:error, String.t()}
   def evaluate_compliance_json(_body, _stanzas_json, _rules_json),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc false
+  @spec kill_os_pid(integer()) :: :ok | {:error, String.t()}
+  def kill_os_pid(_pid), do: :erlang.nif_error(:nif_not_loaded)
 end

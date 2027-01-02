@@ -117,8 +117,8 @@ These first-party crates sit next to the client pin:
 | `rust/dgraph-migrate` | Generic verify / apply / scoped remove, `Outcome`, env resolution. Schema string and predicate/type lists are parameters. Never `drop_all`. | Any product schema. Scrith's SMDB schema stays in scrith. |
 | `rust/dgraph-topology` | Topology DQL schema (`device.*`, `iface.*`, `hop.*`, `collector.*`, `topo.*`, `prefix.*`, `change.*`), typed JSON upserts/reads, and the `dgraph-migrate` binary that applies that schema. | The generic runner (it calls `dgraph-migrate`). |
 | `elixir/serviceradar_core/native/dgraph_nif` | Thin Rustler ABI (`ServiceRadar.Dgraph.Native`) over `dgraph-topology`. Typed `NifMap` writes, read-only DQL hatch, dedicated tokio runtime, async NIFs (normal scheduler). | Schema apply, Helm, credentials. |
-| `rust/network-config-downparser` | V1 IOS-like interface facts and V2 multi-vendor stanza parsing, hash normalization, line and stanza diffs, and compliance checks. Synthetic fixtures only. | Topology projection, live NA dumps. |
-| `elixir/serviceradar_core/native/network_config_nif` | Rustler ABI (`ServiceRadar.NetworkConfig.Native`) over `network-config-downparser`. V1 uses typed `NifMap` facts and V2 returns structured results as JSON. Both use DirtyCpu and `catch_unwind`. | Wasm plugin parse. |
+| `rust/network-config-downparser` | V1 IOS-like interface facts, V2 multi-vendor stanza parsing, a bounded [ConfigNode AST](network-config-downparser/src/ast/mod.rs) for CUE projection, hash normalization, line and stanza diffs, and compliance checks. Synthetic fixtures only. | Topology projection, live NA dumps. |
+| `elixir/serviceradar_core/native/network_config_nif` | Rustler ABI (`ServiceRadar.NetworkConfig.Native`) over `network-config-downparser`. V1 uses typed `NifMap` facts. V2, V3 and AST parsing return JSON. See the [NIF module](../elixir/serviceradar_core/native/network_config_nif/src/lib.rs) for scheduling and CUE worker termination. | Wasm plugin parse. |
 
 The ServiceRadar Helm schema Job and compose `dgraph-migrate` one-shot run
 `//rust/dgraph-topology:dgraph-migrate`, shipped in `serviceradar-dgraph-migrate`.

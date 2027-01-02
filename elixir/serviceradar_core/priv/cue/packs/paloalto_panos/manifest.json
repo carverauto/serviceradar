@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.paloalto-panos",
+  "name": "paloalto-panos-ir",
+  "version": "1.0.0",
+  "description": "Palo Alto PAN-OS XML AST to #DeviceConfig IR projection, hygiene/CVE rules, and XML egress renderer.",
+  "vendor_syntax": "paloalto_panos",
+  "syntax_family": "xml",
+  "egress_format": "xml",
+  "entrypoint": "pack.cue"
+}

@@ -208,7 +208,8 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
       not optional_string?(return_id) or
         not optional_string?(Map.get(chunk, "error")) or
         not optional_string?(Map.get(chunk, "host_key_sha256")) or
-          not optional_string?(Map.get(chunk, "trace_redacted")) ->
+        not optional_string?(Map.get(chunk, "trace_redacted")) or
+          not optional_boolean?(Map.get(chunk, "includes_implicit_defaults")) ->
         {:error, :invalid_field_type}
 
       true ->
@@ -282,7 +283,9 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
         entry.meta["operation"] == chunk["operation"] and
         entry.meta["config_kind"] == chunk["config_kind"] and
         entry.meta["vendor_syntax"] == chunk["vendor_syntax"] and
-        entry.meta["status"] == chunk["status"]
+        entry.meta["status"] == chunk["status"] and
+        Map.get(entry.meta, "includes_implicit_defaults") == true ==
+          (Map.get(chunk, "includes_implicit_defaults") == true)
 
     if consistent? do
       meta = if index == 0, do: chunk, else: entry.meta
@@ -367,6 +370,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
           "error" => Map.get(meta, "error"),
           "host_key_sha256" => Map.get(meta, "host_key_sha256"),
           "trace_redacted" => Map.get(meta, "trace_redacted") || "",
+          "includes_implicit_defaults" => Map.get(meta, "includes_implicit_defaults") == true,
           "body" => reassembled,
           "transport_used" => Map.get(meta, "transport_used"),
           "config_format" => Map.get(meta, "config_format"),
@@ -424,4 +428,6 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
   defp non_empty_string?(v), do: is_binary(v) and String.trim(v) != ""
   defp optional_string?(nil), do: true
   defp optional_string?(v), do: is_binary(v)
+  defp optional_boolean?(nil), do: true
+  defp optional_boolean?(v), do: is_boolean(v)
 end

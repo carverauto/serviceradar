@@ -1,0 +1,44 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "serviceradar-cue-eval_lib",
+    srcs = [
+        "diff.go",
+        "eval.go",
+        "main.go",
+        "pdeathsig_linux.go",
+        "pdeathsig_other.go",
+        "protocol.go",
+        "sandbox.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/serviceradar-cue-eval",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@org_cuelang_go//cue",
+        "@org_cuelang_go//cue/ast",
+        "@org_cuelang_go//cue/cuecontext",
+        "@org_cuelang_go//cue/errors",
+        "@org_cuelang_go//cue/load",
+        "@org_cuelang_go//cue/parser",
+        "@org_cuelang_go//mod/modconfig",
+        "@org_cuelang_go//mod/modfile",
+        "@org_cuelang_go//mod/module",
+    ],
+)
+
+go_binary(
+    name = "serviceradar-cue-eval",
+    embed = [":serviceradar-cue-eval_lib"],
+    pure = "on",
+    static = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "serviceradar-cue-eval_test",
+    srcs = [
+        "eval_test.go",
+        "fuzz_test.go",
+    ],
+    embed = [":serviceradar-cue-eval_lib"],
+)

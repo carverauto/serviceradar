@@ -61,48 +61,50 @@ func newTraceSizer() traceSizer {
 }
 
 type relayChunk struct {
-	YANGModels         []yangModelInfo `json:"yang_models,omitempty"`
-	SupportedEncodings []string        `json:"supported_encodings,omitempty"`
-	ScopePaths         []gnmiScopePath `json:"scope_paths,omitempty"`
-	Schema             string          `json:"schema"`
-	ReturnID           string          `json:"return_id,omitempty"`
-	Operation          string          `json:"operation"`
-	DeviceUID          string          `json:"device_uid"`
-	ConfigKind         string          `json:"config_kind"`
-	VendorSyntax       string          `json:"vendor_syntax"`
-	Status             string          `json:"status"`
-	Error              string          `json:"error,omitempty"`
-	HostKeySHA256      string          `json:"host_key_sha256,omitempty"`
-	TraceRedacted      string          `json:"trace_redacted,omitempty"`
-	TransportUsed      string          `json:"transport_used,omitempty"`
-	ConfigFormat       string          `json:"config_format,omitempty"`
-	GNMIVersion        string          `json:"gnmi_version,omitempty"`
-	CapabilitiesJSON   string          `json:"capabilities_json,omitempty"`
-	TotalSHA256        string          `json:"total_sha256"`
-	DataB64            string          `json:"data_b64"`
-	ChunkIndex         int             `json:"chunk_index"`
-	TotalChunks        int             `json:"total_chunks"`
-	TotalBytes         int             `json:"total_bytes"`
+	IncludesImplicitDefaults bool            `json:"includes_implicit_defaults,omitempty"`
+	YANGModels               []yangModelInfo `json:"yang_models,omitempty"`
+	SupportedEncodings       []string        `json:"supported_encodings,omitempty"`
+	ScopePaths               []gnmiScopePath `json:"scope_paths,omitempty"`
+	Schema                   string          `json:"schema"`
+	ReturnID                 string          `json:"return_id,omitempty"`
+	Operation                string          `json:"operation"`
+	DeviceUID                string          `json:"device_uid"`
+	ConfigKind               string          `json:"config_kind"`
+	VendorSyntax             string          `json:"vendor_syntax"`
+	Status                   string          `json:"status"`
+	Error                    string          `json:"error,omitempty"`
+	HostKeySHA256            string          `json:"host_key_sha256,omitempty"`
+	TraceRedacted            string          `json:"trace_redacted,omitempty"`
+	TransportUsed            string          `json:"transport_used,omitempty"`
+	ConfigFormat             string          `json:"config_format,omitempty"`
+	GNMIVersion              string          `json:"gnmi_version,omitempty"`
+	CapabilitiesJSON         string          `json:"capabilities_json,omitempty"`
+	TotalSHA256              string          `json:"total_sha256"`
+	DataB64                  string          `json:"data_b64"`
+	ChunkIndex               int             `json:"chunk_index"`
+	TotalChunks              int             `json:"total_chunks"`
+	TotalBytes               int             `json:"total_bytes"`
 }
 
 type relayChunkHeader struct {
-	YANGModels         []yangModelInfo `json:"yang_models,omitempty"`
-	SupportedEncodings []string        `json:"supported_encodings,omitempty"`
-	ScopePaths         []gnmiScopePath `json:"scope_paths,omitempty"`
-	Schema             string          `json:"schema"`
-	ReturnID           string          `json:"return_id,omitempty"`
-	Operation          string          `json:"operation"`
-	DeviceUID          string          `json:"device_uid"`
-	ConfigKind         string          `json:"config_kind"`
-	VendorSyntax       string          `json:"vendor_syntax"`
-	Status             string          `json:"status"`
-	Error              string          `json:"error,omitempty"`
-	HostKeySHA256      string          `json:"host_key_sha256,omitempty"`
-	TransportUsed      string          `json:"transport_used,omitempty"`
-	ConfigFormat       string          `json:"config_format,omitempty"`
-	GNMIVersion        string          `json:"gnmi_version,omitempty"`
-	TotalSHA256        string          `json:"total_sha256"`
-	TotalBytes         int             `json:"total_bytes"`
+	YANGModels               []yangModelInfo `json:"yang_models,omitempty"`
+	SupportedEncodings       []string        `json:"supported_encodings,omitempty"`
+	ScopePaths               []gnmiScopePath `json:"scope_paths,omitempty"`
+	Schema                   string          `json:"schema"`
+	ReturnID                 string          `json:"return_id,omitempty"`
+	Operation                string          `json:"operation"`
+	DeviceUID                string          `json:"device_uid"`
+	ConfigKind               string          `json:"config_kind"`
+	VendorSyntax             string          `json:"vendor_syntax"`
+	Status                   string          `json:"status"`
+	Error                    string          `json:"error,omitempty"`
+	HostKeySHA256            string          `json:"host_key_sha256,omitempty"`
+	TransportUsed            string          `json:"transport_used,omitempty"`
+	ConfigFormat             string          `json:"config_format,omitempty"`
+	GNMIVersion              string          `json:"gnmi_version,omitempty"`
+	TotalSHA256              string          `json:"total_sha256"`
+	TotalBytes               int             `json:"total_bytes"`
+	IncludesImplicitDefaults bool            `json:"includes_implicit_defaults,omitempty"`
 }
 
 type spoolEntry struct {
@@ -217,23 +219,24 @@ const (
 
 func (s *spool) buildChunkPayloads(res executionResult, body string, totalHash string, trace string, chunkSize int) ([][]byte, error) {
 	hdr := relayChunkHeader{
-		YANGModels:         res.YANGModels,
-		SupportedEncodings: res.SupportedEncodings,
-		ScopePaths:         res.ScopePaths,
-		Schema:             recordSchema,
-		ReturnID:           res.ReturnID,
-		Operation:          res.Operation,
-		DeviceUID:          res.DeviceUID,
-		ConfigKind:         res.ConfigKind,
-		VendorSyntax:       res.VendorSyntax,
-		Status:             res.Status,
-		Error:              res.Error,
-		HostKeySHA256:      res.HostKeySHA256,
-		TransportUsed:      res.TransportUsed,
-		ConfigFormat:       res.ConfigFormat,
-		GNMIVersion:        res.GNMIVersion,
-		TotalSHA256:        totalHash,
-		TotalBytes:         len(body),
+		YANGModels:               res.YANGModels,
+		SupportedEncodings:       res.SupportedEncodings,
+		ScopePaths:               res.ScopePaths,
+		Schema:                   recordSchema,
+		ReturnID:                 res.ReturnID,
+		Operation:                res.Operation,
+		DeviceUID:                res.DeviceUID,
+		ConfigKind:               res.ConfigKind,
+		VendorSyntax:             res.VendorSyntax,
+		Status:                   res.Status,
+		Error:                    res.Error,
+		HostKeySHA256:            res.HostKeySHA256,
+		TransportUsed:            res.TransportUsed,
+		ConfigFormat:             res.ConfigFormat,
+		GNMIVersion:              res.GNMIVersion,
+		TotalSHA256:              totalHash,
+		TotalBytes:               len(body),
+		IncludesImplicitDefaults: res.IncludesImplicitDefaults,
 	}
 	hdrBytes, err := json.Marshal(hdr)
 	if err != nil {

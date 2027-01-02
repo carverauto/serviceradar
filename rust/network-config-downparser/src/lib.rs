@@ -15,8 +15,9 @@
  */
 
 //! V1, V2, and V3 (JSON_IETF/YANG) network-config downparser, normalizer,
-//! diff engine, and compliance rule matcher. All fixtures must be synthetic.
+//! diff engine, and compliance rule matcher. Use [`ast`] for syntax trees. All fixtures must be synthetic.
 
+pub mod ast;
 pub mod compliance;
 pub mod diff;
 mod exact_json;
@@ -27,6 +28,11 @@ mod yang_path;
 mod yang_reconstruct;
 mod yang_snapshot;
 
+pub use ast::{
+    AST_PARSER_VERSION, AstParseError, AstParseErrorKind, AstParseLimits, AstParseOutput,
+    ConfigNode, DEFAULT_AST_MAX_BYTES, DEFAULT_AST_MAX_DEPTH, DEFAULT_AST_MAX_NODES, LineSpan,
+    SyntaxFamily, parse_to_ast, parse_to_ast_with_limits,
+};
 pub use compliance::{
     ComplianceEvaluation, ComplianceFinding, ComplianceRule, evaluate_compliance,
 };

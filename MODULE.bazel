@@ -900,6 +900,7 @@ use_repo(
     "io_opentelemetry_go_otel_trace",
     "io_opentelemetry_go_proto_otlp",
     "net_pgregory_rapid",
+    "org_cuelang_go",
     "org_golang_google_genproto_googleapis_rpc",
     "org_golang_google_grpc",
     "org_golang_google_grpc_cmd_protoc_gen_go_grpc",

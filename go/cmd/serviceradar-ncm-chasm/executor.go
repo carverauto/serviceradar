@@ -67,16 +67,17 @@ type commandRequest struct {
 	GNMITLSMode        string                 `json:"gnmi_tls_mode,omitempty"`
 	GNMIServerName     string                 `json:"gnmi_server_name,omitempty"`
 	// Plaintext credential fields are rejected on wire payloads.
-	Username       string `json:"username"`
-	Password       string `json:"password"`
-	PrivateKeyPEM  string `json:"private_key_pem"`
-	EnablePassword string `json:"enable_password"`
-	ClientCertPEM  string `json:"client_cert_pem,omitempty"`
-	ClientKeyPEM   string `json:"client_key_pem,omitempty"`
-	CACertPEM      string `json:"ca_cert_pem,omitempty"`
-	ExpiresAtUnix  int64  `json:"expires_at_unix,omitempty"`
-	Port           int    `json:"port"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
+	Username                string `json:"username"`
+	Password                string `json:"password"`
+	PrivateKeyPEM           string `json:"private_key_pem"`
+	EnablePassword          string `json:"enable_password"`
+	ClientCertPEM           string `json:"client_cert_pem,omitempty"`
+	ClientKeyPEM            string `json:"client_key_pem,omitempty"`
+	CACertPEM               string `json:"ca_cert_pem,omitempty"`
+	ExpiresAtUnix           int64  `json:"expires_at_unix,omitempty"`
+	Port                    int    `json:"port"`
+	TimeoutSeconds          int    `json:"timeout_seconds"`
+	CaptureImplicitDefaults bool   `json:"capture_implicit_defaults,omitempty"`
 }
 
 type resolvedSecrets struct {
@@ -92,23 +93,24 @@ type resolvedSecrets struct {
 }
 
 type executionResult struct {
-	YANGModels         []yangModelInfo `json:"yang_models,omitempty"`
-	SupportedEncodings []string        `json:"supported_encodings,omitempty"`
-	ScopePaths         []gnmiScopePath `json:"scope_paths,omitempty"`
-	ReturnID           string          `json:"return_id"`
-	Operation          string          `json:"operation"`
-	DeviceUID          string          `json:"device_uid"`
-	ConfigKind         string          `json:"config_kind"`
-	VendorSyntax       string          `json:"vendor_syntax"`
-	Status             string          `json:"status"`
-	Error              string          `json:"error,omitempty"`
-	HostKeySHA256      string          `json:"host_key_sha256,omitempty"`
-	Body               string          `json:"body,omitempty"`
-	TraceRedacted      string          `json:"trace_redacted,omitempty"`
-	TransportUsed      string          `json:"transport_used,omitempty"`
-	ConfigFormat       string          `json:"config_format,omitempty"`
-	GNMIVersion        string          `json:"gnmi_version,omitempty"`
-	CapabilitiesJSON   string          `json:"capabilities_json,omitempty"`
+	YANGModels               []yangModelInfo `json:"yang_models,omitempty"`
+	SupportedEncodings       []string        `json:"supported_encodings,omitempty"`
+	ScopePaths               []gnmiScopePath `json:"scope_paths,omitempty"`
+	ReturnID                 string          `json:"return_id"`
+	Operation                string          `json:"operation"`
+	DeviceUID                string          `json:"device_uid"`
+	ConfigKind               string          `json:"config_kind"`
+	VendorSyntax             string          `json:"vendor_syntax"`
+	Status                   string          `json:"status"`
+	Error                    string          `json:"error,omitempty"`
+	HostKeySHA256            string          `json:"host_key_sha256,omitempty"`
+	Body                     string          `json:"body,omitempty"`
+	TraceRedacted            string          `json:"trace_redacted,omitempty"`
+	TransportUsed            string          `json:"transport_used,omitempty"`
+	ConfigFormat             string          `json:"config_format,omitempty"`
+	GNMIVersion              string          `json:"gnmi_version,omitempty"`
+	CapabilitiesJSON         string          `json:"capabilities_json,omitempty"`
+	IncludesImplicitDefaults bool            `json:"includes_implicit_defaults,omitempty"`
 }
 
 type executor struct {
@@ -237,7 +239,7 @@ func (e *executor) runCLIReturn(parent context.Context, req commandRequest, cfg 
 		return failedExecutionResult(req, err.Error(), "", "")
 	}
 
-	if _, err := showCommandFor(req.VendorSyntax, profile, req.ConfigKind); err != nil {
+	if _, _, err := showCommandForWithOptions(req.VendorSyntax, profile, req.ConfigKind, req.CaptureImplicitDefaults); err != nil {
 		return failedExecutionResult(req, err.Error(), "", "")
 	}
 
@@ -310,10 +312,11 @@ func (e *executor) runCLIReturn(parent context.Context, req commandRequest, cfg 
 
 	activePrompts := sessionPromptsForOperation(req.Operation, req.VendorSyntax, profile, sp)
 	var machine *chasm.Machine
+	var includesImplicitDefaults bool
 	if parsedPM != nil {
 		machine, err = buildMachineFromProto(req, profile, parsedPM, activePrompts, creds, e.clock, true)
 	} else {
-		machine, err = buildBuiltinMachine(req, profile, activePrompts, creds, e.clock, timeoutSec)
+		machine, includesImplicitDefaults, err = buildBuiltinMachine(req, profile, activePrompts, creds, e.clock, timeoutSec)
 	}
 	if err != nil {
 		return failedExecutionResult(req, redactAllSecrets(err.Error(), creds), conn.hostKeySHA256, "")
@@ -344,7 +347,7 @@ func (e *executor) runCLIReturn(parent context.Context, req commandRequest, cfg 
 		return failedExecutionResult(req, redactAllSecrets(errMsg, creds), conn.hostKeySHA256, trace)
 	}
 
-	body, cliErr := extractOperationBody(req, profile, activePrompts, capture)
+	body, cliErr := extractOperationBody(req, profile, activePrompts, capture, includesImplicitDefaults)
 	if cliErr != "" {
 		return failedExecutionResult(req, redactAllSecrets("cli_error: "+cliErr, creds), conn.hostKeySHA256, trace)
 	}
@@ -356,17 +359,18 @@ func (e *executor) runCLIReturn(parent context.Context, req commandRequest, cfg 
 	}
 
 	return executionResult{
-		ReturnID:      req.ReturnID,
-		Operation:     req.Operation,
-		DeviceUID:     req.DeviceUID,
-		ConfigKind:    req.ConfigKind,
-		VendorSyntax:  req.VendorSyntax,
-		Status:        "succeeded",
-		HostKeySHA256: conn.hostKeySHA256,
-		Body:          body,
-		TraceRedacted: trace,
-		TransportUsed: req.Transport,
-		ConfigFormat:  "cli_text",
+		ReturnID:                 req.ReturnID,
+		Operation:                req.Operation,
+		DeviceUID:                req.DeviceUID,
+		ConfigKind:               req.ConfigKind,
+		VendorSyntax:             req.VendorSyntax,
+		Status:                   "succeeded",
+		HostKeySHA256:            conn.hostKeySHA256,
+		Body:                     body,
+		TraceRedacted:            trace,
+		TransportUsed:            req.Transport,
+		ConfigFormat:             "cli_text",
+		IncludesImplicitDefaults: includesImplicitDefaults,
 	}
 }
 
@@ -422,10 +426,10 @@ func buildMachineFromProto(req commandRequest, p vendorProfile, pm *pb.Machine, 
 	return &m, nil
 }
 
-func buildBuiltinMachine(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock, timeoutSeconds int) (*chasm.Machine, error) {
-	m, err := buildBuiltinBackupMachine(req.VendorSyntax, p, req.ConfigKind, sp.opRegex, timeoutSeconds)
+func buildBuiltinMachine(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock, timeoutSeconds int) (*chasm.Machine, bool, error) {
+	m, includesImplicitDefaults, err := buildBuiltinBackupMachine(req.VendorSyntax, p, req.ConfigKind, sp.opRegex, timeoutSeconds, req.CaptureImplicitDefaults)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	for k, v := range req.Variables {
 		m.Parameters.Variables[k] = &chasm.Variable{Name: k, Value: v, Secret: false}
@@ -433,9 +437,9 @@ func buildBuiltinMachine(req commandRequest, p vendorProfile, sp sessionPrompts,
 	attachCredentialVars(m.Parameters.Variables, creds)
 	m.Clock = clock
 	if err := m.Build(); err != nil {
-		return nil, fmt.Errorf("chasm_build_failed: %w", err)
+		return nil, false, fmt.Errorf("chasm_build_failed: %w", err)
 	}
-	return m, nil
+	return m, includesImplicitDefaults, nil
 }
 
 func attachCredentialVars(vars map[string]*chasm.Variable, creds resolvedSecrets) {

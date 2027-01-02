@@ -11,10 +11,15 @@ name = "network_config_downparser"
 path = "src/lib.rs"
 
 [dependencies]
+quick-xml = { workspace = true }
 regex = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+
+[[test]]
+name = "ast_tests"
+path = "tests/ast_tests.rs"
 
 [[test]]
 name = "parse_tests"

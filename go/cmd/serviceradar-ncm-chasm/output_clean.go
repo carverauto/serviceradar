@@ -104,7 +104,7 @@ func resolvePromptRE(pattern, defaultPattern string, compiled *regexp.Regexp) *r
 	return re
 }
 
-func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts, capture *sessionCapture) (string, string) {
+func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts, capture *sessionCapture, includesImplicitDefaults bool) (string, string) {
 	promptRE := resolvePromptRE(sp.opRegex, p.PromptRegex, p.promptRE)
 	cfgPromptRE := resolvePromptRE(sp.cfgRegex, p.ConfigPromptRegex, p.cfgPromptRE)
 
@@ -113,7 +113,7 @@ func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts
 	raw := capture.buf.Bytes()
 
 	if req.Operation == operationBackup {
-		showCmd, err := showCommandFor(req.VendorSyntax, p, req.ConfigKind)
+		showCmd, _, err := showCommandForWithOptions(req.VendorSyntax, p, req.ConfigKind, includesImplicitDefaults)
 		if err != nil {
 			return "", err.Error()
 		}

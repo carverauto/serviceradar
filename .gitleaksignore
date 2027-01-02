@@ -102,3 +102,5 @@ c1960d8df5ffeb5b0d472311122bb8177cf9cec1:build/packaging/synology/spk_test.py:ge
 # Synthetic random-bytes PEM fixture in NCM rollback size-preflight test,
 # de-armored at the tip; retained in PR history only.
 801a73a5d2a3585435b02a7ccd1f105189010130:elixir/web-ng/test/integration/ncm_isolated_test.exs:private-key:768
+# Synthetic SNMP privacy fixture, since replaced by a runtime-generated value.
+813410c6a01d0c06a95155e375057f928694d754:elixir/serviceradar_core/test/serviceradar/network_config/cue_packs_validation_test.exs:generic-api-key:862

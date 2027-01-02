@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.arista-eos",
+  "name": "arista-eos-ir",
+  "version": "1.0.0",
+  "description": "Arista EOS indentation AST to #DeviceConfig IR projection, hygiene/CVE rules, and CLI egress renderer.",
+  "vendor_syntax": "arista_eos",
+  "syntax_family": "indent",
+  "egress_format": "cli",
+  "entrypoint": "pack.cue"
+}

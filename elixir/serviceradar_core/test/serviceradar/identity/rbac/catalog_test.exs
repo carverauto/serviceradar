@@ -403,6 +403,21 @@ defmodule ServiceRadar.Identity.RBAC.CatalogTest do
     end
   end
 
+  test "ncm.cue_packs.manage is an admin-only catalog key in the ncm section" do
+    keys = Catalog.permission_keys()
+    assert "ncm.cue_packs.manage" in keys
+
+    perm = catalog_permission!("ncm.cue_packs.manage")
+    assert perm.section == "ncm"
+    assert perm.resource == "ncm.cue_packs"
+    assert perm.action == "manage"
+
+    assert MapSet.member?(Catalog.permissions_for_role(:admin), "ncm.cue_packs.manage")
+    refute MapSet.member?(Catalog.permissions_for_role(:operator), "ncm.cue_packs.manage")
+    refute MapSet.member?(Catalog.permissions_for_role(:helpdesk), "ncm.cue_packs.manage")
+    refute MapSet.member?(Catalog.permissions_for_role(:viewer), "ncm.cue_packs.manage")
+  end
+
   defp notifications_section do
     section = Enum.find(Catalog.catalog(), &(&1.section == "notifications"))
     assert section, "the catalog has no notifications section"

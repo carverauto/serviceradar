@@ -2,6 +2,9 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
   @moduledoc """
   Facade over the CLI and YANG network-config downparser NIF.
 
+  Treat `parse_to_ast/3` output as sensitive. Raw nodes can contain device secrets
+  before projection by `ServiceRadar.NetworkConfig.IrProjector`.
+
   Parsing happens in core, not inside a Wasm plugin. Fixtures must be
   synthetic. Stored configuration bodies remain 100% verbatim; volatile-header
   normalization applies solely to `content_hash`.
@@ -57,6 +60,16 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
       {:error, reason} when is_binary(reason) -> {:error, reason}
       {:error, reason} -> {:error, Exception.message(reason)}
     end
+  rescue
+    error -> handle_nif_error(error)
+  end
+
+  @spec parse_to_ast(String.t(), String.t() | atom(), keyword()) ::
+          {:ok, map()} | {:error, String.t()}
+  def parse_to_ast(body, syntax_family, opts \\ [])
+      when is_binary(body) and (is_binary(syntax_family) or is_atom(syntax_family)) and
+             is_list(opts) do
+    Native.parse_to_ast(body, syntax_family)
   rescue
     error -> handle_nif_error(error)
   end
