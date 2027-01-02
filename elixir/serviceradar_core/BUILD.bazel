@@ -1107,6 +1107,7 @@ _TEST_RUNTIME_DATA = glob(
     "//go/cmd/wasm-plugins/proxmox:srcs",
     "//go/cmd/wasm-plugins/sample-northbound:srcs",
     "//go/cmd/wasm-plugins/starlink:srcs",
+    "//go/cmd/wasm-plugins/tryfi:srcs",
     "//go/cmd/wasm-plugins/unifi-protect:srcs",
     # Read at runtime by test/serviceradar/plugins/display_contract_test.exs.
     # The three Wasm-plugin display contracts above arrive through their
@@ -1195,6 +1196,7 @@ INTEGRATION_SELECTION_DATA = glob(
     "//go/cmd/wasm-plugins/proxmox:srcs",
     "//go/cmd/wasm-plugins/sample-northbound:srcs",
     "//go/cmd/wasm-plugins/starlink:srcs",
+    "//go/cmd/wasm-plugins/tryfi:srcs",
     "//go/cmd/wasm-plugins/unifi-protect:srcs",
     # Both are MODULE-level reads, so the selection loaders hit them while merely compiling the
     # source -- a selection runner never executes a test body, but it does compile every file it

@@ -1,0 +1,124 @@
+{
+  "author": "ServiceRadar",
+  "categories": [
+    "IoT",
+    "Location",
+    "Alerting"
+  ],
+  "config": [
+    {
+      "default": 20,
+      "description": "Collar battery percentage that raises a warning.",
+      "key": "low_battery_warn_pct",
+      "max": 50,
+      "min": 5,
+      "required": false,
+      "type": "integer"
+    },
+    {
+      "default": 10,
+      "description": "Collar battery percentage that raises a critical alert.",
+      "key": "low_battery_crit_pct",
+      "max": 30,
+      "min": 1,
+      "required": false,
+      "type": "integer"
+    },
+    {
+      "default": "TryFi Pet Map & Geofences",
+      "description": "Display name for the bundled interactive TryFi map dashboard.",
+      "key": "dashboard_title",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "credential_slots": [
+    {
+      "provider": "tryfi",
+      "purpose": "Authenticate with TryFi GraphQL API for collar location and battery polling",
+      "required": true,
+      "role": "username_password",
+      "slot": "tryfi_account"
+    }
+  ],
+  "description": "Monitors TryFi GPS dog collars, allowed geofence zones, charging bases, battery health, and lost-dog mode with a bundled interactive Mapbox and deck.gl map dashboard.",
+  "files": {
+    "README.md": "84dc45745c315aa730882e19c321fa045c79c9369c7fd06854c6133a565492a5",
+    "assets/architecture.svg": "8a7d4baf37223fae87686704a1880174cd98b3cf36cee1c5687dfdc68a4d506f",
+    "checks/collar-battery-posture.json": "99fd5bfad1092ed11c8ae6b10f1186cdfab079420b1157ef2d3a1c5786f41a7b",
+    "checks/geofence-posture.json": "bd3613953ace65dd2f97e4ee914c81ec6ed297ba8dd69a0305071d3a5876e334",
+    "dashboard_packages/tryfi-map/manifest.json": "cc3716a81dc4c17a0484208fd7825e2dffc87a9e893ea58d77995a077e7f412b",
+    "dashboard_packages/tryfi-map/renderer.js": "6e176b28cdad0548b42eb0844527291648ee59f9ac52309e0cd9df49f3f41dd2",
+    "dashboards/tryfi-pet-overview.json": "899caa40dd247a246353ea102362ee8feb1ec79493a906f2f13e40e4d8f53319",
+    "rules/collar-low-battery-alert.json": "1afe772a46ab8e300b271b81f6b3dd82029c7fa208a2a46e9e6f001695ba109e",
+    "rules/geofence-breach-alert.json": "c4e9ee72dab0bc963801077d73e0d3372d0bae7798d7e2d4ded338ea91428995",
+    "rules/lost-dog-mode-alert.json": "6d88834c1d860c6a16aa21101424dae9b65f8791dc4873fe4aa59dbe3b6145fc"
+  },
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjM2IiBoZWlnaHQ9IjM2IiByeD0iOCIgZmlsbD0iIzBmMTcyYSIvPjxjaXJjbGUgY3g9IjI0IiBjeT0iMjQiIHI9IjEzIiBmaWxsPSJub25lIiBzdHJva2U9IiMxMGI5ODEiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWRhc2hhcnJheT0iNCAzIi8+PGNpcmNsZSBjeD0iMjQiIGN5PSIyNCIgcj0iNSIgZmlsbD0iIzM0ZDM5OSIvPjwvc3ZnPg==",
+  "id": "io.serviceradar.tryfi-pet-tracking",
+  "license": "Apache-2.0",
+  "min_serviceradar_version": "1.5.10",
+  "name": "TryFi Pet Tracking & Geofences",
+  "pack_format_version": 1,
+  "plugin_dependencies": [
+    {
+      "package_id": "tryfi",
+      "version_constraint": ">= 0.1.0"
+    }
+  ],
+  "resources": {
+    "checks": [
+      {
+        "file": "checks/geofence-posture.json",
+        "slug": "tryfi-geofence-posture"
+      },
+      {
+        "file": "checks/collar-battery-posture.json",
+        "slug": "tryfi-collar-battery-posture"
+      }
+    ],
+    "dashboard_packages": [
+      {
+        "dashboard_id": "io.serviceradar.tryfi-pet-map",
+        "manifest_file": "dashboard_packages/tryfi-map/manifest.json",
+        "name": {
+          "$pack_param": "dashboard_title"
+        },
+        "placement": "map",
+        "renderer_file": "dashboard_packages/tryfi-map/renderer.js",
+        "required": true,
+        "route_slug": "tryfi-map",
+        "settings": {},
+        "version": "0.1.0"
+      }
+    ],
+    "dashboards": [
+      {
+        "file": "dashboards/tryfi-pet-overview.json",
+        "slug": "tryfi-pet-overview"
+      }
+    ],
+    "rules": [
+      {
+        "file": "rules/geofence-breach-alert.json",
+        "install_state": "enabled",
+        "kind": "stateful_alert_rule",
+        "name": "tryfi_geofence_breach"
+      },
+      {
+        "file": "rules/lost-dog-mode-alert.json",
+        "install_state": "enabled",
+        "kind": "stateful_alert_rule",
+        "name": "tryfi_lost_dog_mode"
+      },
+      {
+        "file": "rules/collar-low-battery-alert.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "tryfi_collar_low_battery"
+      }
+    ]
+  },
+  "slug": "tryfi-pet-tracking",
+  "version": "0.1.0"
+}

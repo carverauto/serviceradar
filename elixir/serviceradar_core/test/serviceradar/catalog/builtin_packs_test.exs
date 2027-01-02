@@ -21,7 +21,8 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "http-api-and-tls-posture",
     "network-segmentation-and-wan",
     "proxmox-monitoring",
-    "storage-and-nvr-health"
+    "storage-and-nvr-health",
+    "tryfi-pet-tracking"
   ]
 
   @expected_pack_ids [
@@ -30,7 +31,8 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "io.serviceradar.http-api-and-tls-posture",
     "io.serviceradar.network-segmentation-and-wan",
     "io.serviceradar.proxmox-monitoring",
-    "io.serviceradar.storage-and-nvr-health"
+    "io.serviceradar.storage-and-nvr-health",
+    "io.serviceradar.tryfi-pet-tracking"
   ]
 
   defp operator_actor do
@@ -271,6 +273,58 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
 
       assert hd(net_pack.dashboards).normalized["title"] ==
                "Network Segmentation & WAN Resilience"
+
+      {:ok, tryfi_pack} = BuiltinPacks.load_builtin_pack("tryfi-pet-tracking")
+      assert tryfi_pack.manifest["categories"] == ["IoT", "Location", "Alerting"]
+
+      assert [%{"package_id" => "tryfi", "version_constraint" => ">= 0.1.0"}] =
+               tryfi_pack.manifest["plugin_dependencies"]
+
+      assert [%{"slot" => "tryfi_account", "provider" => "tryfi", "required" => true}] =
+               tryfi_pack.manifest["credential_slots"]
+
+      assert Enum.map(tryfi_pack.checks, & &1.normalized["slug"]) == [
+               "tryfi-geofence-posture",
+               "tryfi-collar-battery-posture"
+             ]
+
+      assert Enum.map(tryfi_pack.rules, & &1.normalized["install_state"]) == [
+               "enabled",
+               "enabled",
+               "paused"
+             ]
+
+      low_battery_rule =
+        Enum.find(tryfi_pack.rules, &(&1.normalized["name"] == "tryfi_collar_low_battery"))
+
+      assert low_battery_rule
+      low_battery_match = %{match: low_battery_rule.normalized["match"]}
+
+      for status <- ["degraded", "down"] do
+        event = %{
+          log_name: "declarative_check.health.state_change",
+          unmapped: %{"check_slug" => "tryfi-collar-battery-posture", "to_status" => status}
+        }
+
+        assert RuleMatcher.rule_matches_event?(event, low_battery_match)
+        refute RuleMatcher.rule_recovers_event?(event, low_battery_match)
+      end
+
+      healthy_event = %{
+        log_name: "declarative_check.health.state_change",
+        unmapped: %{"check_slug" => "tryfi-collar-battery-posture", "to_status" => "healthy"}
+      }
+
+      refute RuleMatcher.rule_matches_event?(healthy_event, low_battery_match)
+      assert RuleMatcher.rule_recovers_event?(healthy_event, low_battery_match)
+
+      assert [bundled_map] = tryfi_pack.dashboard_packages
+      assert bundled_map.entry["dashboard_id"] == "io.serviceradar.tryfi-pet-map"
+      assert bundled_map.entry["placement"] == "map"
+      assert bundled_map.entry["route_slug"] == "tryfi-map"
+      assert bundled_map.resolved_name == "TryFi Pet Map & Geofences"
+      assert bundled_map.manifest.renderer["artifact"] == "renderer.js"
+      assert bundled_map.manifest.renderer["trust"] == "trusted"
     end
 
     test "every built-in pack round-trips deterministically through PackArchive" do

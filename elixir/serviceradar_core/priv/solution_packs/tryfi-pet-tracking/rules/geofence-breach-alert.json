@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "critical",
+    "title": "Pet left allowed geofence zone"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a critical alert when the TryFi plugin reports a geofence breach event and recovers automatically when the pet returns inside an allowed zone.",
+  "event": {
+    "log_name": "alert.tryfi.geofence_breach",
+    "message": "Pet left allowed geofence zone"
+  },
+  "group_by": [
+    "pet_id",
+    "household_id"
+  ],
+  "install_state": "enabled",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "alert": "geofence_breach",
+      "level": "critical"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "alert": "geofence_breach",
+        "level": "ok"
+      },
+      "subject_prefix": "tryfi.alert"
+    },
+    "subject_prefix": "tryfi.alert"
+  },
+  "name": "tryfi_geofence_breach",
+  "priority": 10,
+  "renotify_seconds": 3600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

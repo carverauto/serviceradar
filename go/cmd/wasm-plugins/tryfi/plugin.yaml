@@ -1,0 +1,301 @@
+id: tryfi
+name: TryFi Pet Tracker
+version: 0.1.0
+description: >
+  Polls TryFi GPS dog collars and charging bases via the TryFi GraphQL API
+  using a host-injected username/password credential rule. Evaluates hybrid
+  allowed geofence zones (circles and polygons with GPS error-radius buffers),
+  emits serviceradar.metric.v1 telemetry, and publishes scoped OCSF condition
+  events for geofence breaches, LOST_DOG mode, and low battery with automatic
+  recovery clears.
+entrypoint: run_check
+runtime: wasi-preview1
+outputs: serviceradar.plugin_result.v1
+capabilities:
+  - get_config
+  - log
+  - submit_result
+  - emit_telemetry
+  - http_request
+  - producer-schedule:v1
+  - action-result-ingest:v1
+  - action-only:v1
+permissions:
+  allowed_domains:
+    - api.tryfi.com
+  allowed_ports:
+    - 443
+resources:
+  requested_memory_mb: 64
+  requested_cpu_ms: 30000
+  max_open_connections: 2
+signal_schemas:
+  - id: com.carverauto.tryfi.alert
+    version: 1.0.0
+    signal_type: event
+    payload_kind: ocsf_event
+    payload_schema: schemas/ocsf_alert_event.schema.json
+    display_contract: display/alert_event.display.json
+    display_contract_id: com.carverauto.tryfi.alert.display
+    display_contract_version: 1.0.0
+    ocsf_schema_version: 1.5.0
+    class_uid: 1008
+    type_uid: 100801
+producer_schedules:
+  - schedule_id: tryfi.telemetry.collect
+    label: Collect TryFi collar telemetry and alerts
+    description: Authenticates with TryFi, polls household collars and bases, evaluates allowed geofence zones, and emits telemetry and scoped condition events.
+    action_id: tryfi.telemetry.collect
+    command_type: plugin.run_action
+    schedule_type: interval
+    default_cadence_seconds: 120
+    min_cadence_seconds: 60
+    max_cadence_seconds: 3600
+    jitter_seconds: 10
+    timeout_seconds: 60
+    dispatch_scope: assignment
+    settings_schema:
+      type: object
+      additionalProperties: false
+      properties:
+        timeout_ms:
+          type: integer
+          minimum: 1000
+          maximum: 30000
+          default: 15000
+        low_battery_warn_pct:
+          type: integer
+          minimum: 1
+          maximum: 99
+          default: 20
+        low_battery_crit_pct:
+          type: integer
+          minimum: 1
+          maximum: 99
+          default: 10
+        home_radius_m:
+          type: number
+          minimum: 1
+          maximum: 100000
+          default: 100
+        allowed_zones:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+              pet_ids:
+                type: array
+                items:
+                  type: string
+              error_radius_buffer_m:
+                type: number
+                minimum: 0
+                maximum: 500
+              center_lat:
+                type: number
+                minimum: -90
+                maximum: 90
+              center_lon:
+                type: number
+                minimum: -180
+                maximum: 180
+              radius_m:
+                type: number
+                minimum: 1
+                maximum: 100000
+              polygon:
+                type: array
+                minItems: 3
+                items:
+                  type: array
+                  minItems: 2
+                  maxItems: 2
+                  prefixItems:
+                    - type: number
+                      minimum: -180
+                      maximum: 180
+                    - type: number
+                      minimum: -90
+                      maximum: 90
+                  items: false
+            oneOf:
+              - required:
+                  - center_lat
+                  - center_lon
+                  - radius_m
+                not:
+                  required:
+                    - polygon
+              - required:
+                  - polygon
+                not:
+                  anyOf:
+                    - required:
+                        - center_lat
+                    - required:
+                        - center_lon
+                    - required:
+                        - radius_m
+    credential_requirements:
+      tryfi_account:
+        required: true
+        resolution_location: agent
+        grants:
+          - name: tryfi_login
+            grant_type: username_password
+            purpose: inventory_telemetry
+            allow:
+              methods:
+                - POST
+              hosts:
+                - api.tryfi.com
+              ports:
+                - 443
+              paths:
+                - /auth/login
+            inject:
+              type: form_urlencoded
+              method: POST
+              host: api.tryfi.com
+              path: /auth/login
+              field_username: email
+              field_password: password
+          - name: tryfi_graphql
+            grant_type: username_password
+            purpose: inventory_telemetry
+            allow:
+              methods:
+                - POST
+              hosts:
+                - api.tryfi.com
+              ports:
+                - 443
+              paths:
+                - /graphql
+    payload_template:
+      mode: telemetry
+    redaction:
+      fields:
+        - credential_brokers
+        - authorization
+        - cookie
+        - set-cookie
+        - session_id
+        - password
+integrations:
+  credential_profiles:
+    - provider: tryfi
+      label: TryFi
+      description: TryFi account email and password used for read-only collar GPS and telemetry polling.
+      auth_methods:
+        - id: tryfi_account
+          label: TryFi account
+          credential_kind: username_password
+          fields:
+            - id: username
+              label: Email
+              control: text
+              required: true
+              secret: false
+              public: true
+            - id: password
+              label: Password
+              control: password
+              required: true
+              secret: true
+      purposes:
+        - inventory_telemetry
+      scope_types:
+        - agent
+      provisioning:
+        mode: producer_schedule
+        schedule_ids:
+          - tryfi.telemetry.collect
+        credential_requirement: tryfi_account
+alert_rules:
+  # Created disabled on package approval; an operator enables and tunes it.
+  - name: tryfi_pet_outside_allowed_zone
+    description: A pet collar reported coordinates outside all applicable allowed geofence zones beyond the configured GPS error buffer.
+    signal: event
+    match:
+      subject_prefix: tryfi.alert
+      attribute_equals:
+        alert: geofence_breach
+        level: critical
+      recovery:
+        subject_prefix: tryfi.alert
+        attribute_equals:
+          alert: geofence_breach
+          level: ok
+    group_by:
+      - pet_id
+    threshold: 1
+    window_seconds: 300
+    bucket_seconds: 60
+    cooldown_seconds: 300
+    renotify_seconds: 1800
+    event:
+      log_name: alert.tryfi.geofence_breach
+      message: "Pet {pet_id} is outside allowed geofence zones"
+    alert:
+      title: TryFi pet outside allowed zone
+      severity: critical
+  - name: tryfi_pet_lost_mode
+    description: A TryFi collar reported LOST_DOG operating mode.
+    signal: event
+    match:
+      subject_prefix: tryfi.alert
+      attribute_equals:
+        alert: lost_mode
+        level: critical
+      recovery:
+        subject_prefix: tryfi.alert
+        attribute_equals:
+          alert: lost_mode
+          level: ok
+    group_by:
+      - pet_id
+    threshold: 1
+    window_seconds: 180
+    bucket_seconds: 60
+    cooldown_seconds: 300
+    renotify_seconds: 900
+    event:
+      log_name: alert.tryfi.lost_mode
+      message: "Pet {pet_id} collar is in LOST_DOG mode"
+    alert:
+      title: TryFi collar in lost mode
+      severity: critical
+  - name: tryfi_collar_low_battery
+    description: A TryFi collar battery level dropped to or below the configured low-battery threshold.
+    signal: event
+    match:
+      subject_prefix: tryfi.alert
+      attribute_equals:
+        alert: low_battery
+        level:
+          - warning
+          - critical
+      recovery:
+        subject_prefix: tryfi.alert
+        attribute_equals:
+          alert: low_battery
+          level: ok
+    group_by:
+      - pet_id
+    threshold: 1
+    window_seconds: 600
+    bucket_seconds: 60
+    cooldown_seconds: 3600
+    renotify_seconds: 21600
+    event:
+      log_name: alert.tryfi.low_battery
+      message: "Pet {pet_id} collar battery is low"
+    alert:
+      title: TryFi collar low battery
+      severity: warning

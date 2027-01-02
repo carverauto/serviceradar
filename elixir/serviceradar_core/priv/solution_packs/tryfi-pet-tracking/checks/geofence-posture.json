@@ -1,0 +1,98 @@
+{
+  "alert_policy": {
+    "cooldown_seconds": 300,
+    "emit_ocsf_transition": true,
+    "open_on_statuses": [],
+    "priority": 1,
+    "renotify_seconds": 3600,
+    "threshold": 1,
+    "window_seconds": 300
+  },
+  "credential_slots": [],
+  "description": "Evaluates the lowest recent tryfi.pet.in_allowed_zone value to detect when any tracked collar leaves its allowed geofence zone.",
+  "edges": [
+    {
+      "id": "e1",
+      "source": "zone_status",
+      "source_handle": "signal",
+      "target": "assert_in_zone",
+      "target_handle": "in"
+    },
+    {
+      "id": "e2",
+      "source": "assert_in_zone",
+      "source_handle": "verdict",
+      "target": "out_1",
+      "target_handle": "in"
+    }
+  ],
+  "inputs": [],
+  "managed": true,
+  "name": "TryFi Geofence Posture",
+  "nodes": [
+    {
+      "config": {
+        "limit": 1,
+        "query": "in:timeseries_metrics metric_name:\"tryfi.pet.in_allowed_zone\" time:last_1h sort:value:asc limit:1",
+        "result_mode": "first_row"
+      },
+      "id": "zone_status",
+      "kind": "srql_query",
+      "label": "Lowest Zone Status"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": "<",
+          "value": 1
+        },
+        "field": "first_row.value"
+      },
+      "id": "assert_in_zone",
+      "kind": "threshold_assert",
+      "label": "Allowed Zone Check"
+    },
+    {
+      "config": {
+        "verdict_map": {
+          "down": "pet_outside_allowed_zone",
+          "healthy": "all_pets_in_allowed_zone",
+          "unknown": "no_fresh_collar_location"
+        }
+      },
+      "id": "out_1",
+      "kind": "alert_output",
+      "label": "Geofence Posture Verdict"
+    }
+  ],
+  "pack_id": "io.serviceradar.tryfi-pet-tracking",
+  "pack_version": "0.1.0",
+  "parameter_overrides": {},
+  "schedule": {
+    "interval_seconds": 120,
+    "jitter_seconds": 10,
+    "timeout_seconds": 30
+  },
+  "schema_version": 1,
+  "slug": "tryfi-geofence-posture",
+  "state": "enabled",
+  "target_binding": {
+    "mode": "singleton"
+  },
+  "ui_layout": {
+    "nodes": {
+      "assert_in_zone": {
+        "x": 380,
+        "y": 120
+      },
+      "out_1": {
+        "x": 680,
+        "y": 120
+      },
+      "zone_status": {
+        "x": 80,
+        "y": 120
+      }
+    }
+  }
+}

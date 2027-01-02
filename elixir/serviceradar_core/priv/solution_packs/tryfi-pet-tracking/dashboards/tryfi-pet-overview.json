@@ -1,0 +1,73 @@
+{
+  "default_time_range": "last_24h",
+  "description": "Portable grid fallback dashboard showing TryFi check verdicts, recent geofence status, collar battery levels, and daily steps.",
+  "metadata": {
+    "category": "IoT"
+  },
+  "panels": [
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 3,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "position": 0,
+      "srql_query": "in:declarative_check_results check_slug:(tryfi-geofence-posture,tryfi-collar-battery-posture) sort:check_slug:asc limit:10",
+      "title": "TryFi Check Verdicts",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 12,
+        "x": 0,
+        "y": 3
+      },
+      "position": 1,
+      "srql_query": "in:timeseries_metrics metric_name:\"tryfi.pet.in_allowed_zone\" time:last_1h sort:timestamp:desc limit:50",
+      "title": "Recent Pet Geofence Status",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 8
+      },
+      "position": 2,
+      "srql_query": "in:timeseries_metrics metric_name:\"tryfi.pet.battery_percent\" time:last_24h sort:timestamp:desc limit:50",
+      "title": "Collar Battery Percent",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 8
+      },
+      "position": 3,
+      "srql_query": "in:timeseries_metrics metric_name:\"tryfi.pet.daily_steps\" time:last_24h sort:timestamp:desc limit:50",
+      "title": "Daily Steps",
+      "visual_config": {},
+      "visual_type": "table"
+    }
+  ],
+  "slug": "tryfi-pet-overview",
+  "title": "TryFi Pet Overview",
+  "variables": {},
+  "version": 1
+}
