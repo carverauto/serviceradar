@@ -211,6 +211,119 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:jetstream_pub, "metrics.routing.bfd", %MetricBatch{} = bfd_batch}
       assert Enum.any?(bfd_batch.metrics, &(&1.name == "routing.bfd.session_up"))
     end
+
+    test "SnapshotIngestor resolves mapper mac- device_uid to canonical sr: UID across DB writes, telemetry, and JetStream" do
+      Process.put(:fake_routing_repo_pid, self())
+      parent = self()
+      canonical = "sr:00000000-0000-4000-8000-0000000000b1"
+      handler_id = "routing-canonical-uid-test-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:serviceradar, :routing, :snapshot_ingested],
+          fn _event, _measurements, metadata, _config ->
+            send(parent, {:snapshot_meta, metadata})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        if sql =~ "FROM platform.device_identifiers" and params == ["02AABBCCDDEE"] do
+          {:ok, %{num_rows: 1, rows: [[canonical]], columns: ["uid"]}}
+        else
+          {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      snapshot = %{
+        "device_uid" => "mac-02aabbccddee",
+        "observed_at" => "2026-12-31T10:00:00Z",
+        "bgp_peers" => [
+          %{
+            "vrf" => "default",
+            "peer_ip" => "198.51.100.2",
+            "remote_asn" => 64_500,
+            "state" => "established",
+            "source" => "snmp"
+          }
+        ],
+        "igp_adjacencies" => [
+          %{
+            "protocol" => "ospf",
+            "level_or_area" => "0.0.0.0",
+            "interface_name" => "Ethernet1/1",
+            "neighbor_id" => "192.0.2.2",
+            "state" => "full"
+          }
+        ],
+        "bfd_sessions" => [
+          %{
+            "vrf" => "default",
+            "local_ip" => "192.0.2.1",
+            "remote_ip" => "192.0.2.2",
+            "interface_name" => "Ethernet1/1",
+            "state" => "up"
+          }
+        ],
+        "l2vpn_services" => [
+          %{
+            "service_type" => "vpls",
+            "service_name" => "VPLS-1001",
+            "oper_state" => "up"
+          }
+        ]
+      }
+
+      assert :ok =
+               SnapshotIngestor.ingest_payload(Jason.encode!(snapshot),
+                 repo: FakeRepo,
+                 persist_bfd_state: false,
+                 publish: fn subject, body, _opts ->
+                   if String.starts_with?(subject, "metrics.") do
+                     send(parent, {:jetstream_metric, subject, MetricBatch.decode(body)})
+                   end
+
+                   :ok
+                 end
+               )
+
+      assert_receive {:snapshot_meta, %{device_uid: ^canonical}}
+
+      assert_receive {:sql_query, lookup_sql, ["02AABBCCDDEE"]}
+      assert lookup_sql =~ "FROM platform.device_identifiers"
+
+      assert_receive {:sql_query, bgp_sql, [^canonical | _]}
+      assert bgp_sql =~ "INSERT INTO platform.routing_bgp_peers"
+
+      assert_receive {:sql_query, igp_prior_sql, [^canonical]}
+      assert igp_prior_sql =~ "FROM platform.routing_igp_adjacencies"
+
+      assert_receive {:sql_query, igp_sql, [^canonical | _]}
+      assert igp_sql =~ "INSERT INTO platform.routing_igp_adjacencies"
+
+      assert_receive {:sql_query, bfd_prior_sql, [^canonical]}
+      assert bfd_prior_sql =~ "FROM platform.routing_bfd_sessions"
+
+      assert_receive {:sql_query, bfd_sql, [^canonical | _]}
+      assert bfd_sql =~ "INSERT INTO platform.routing_bfd_sessions"
+
+      assert_receive {:sql_query, l2vpn_sql, [^canonical | _]}
+      assert l2vpn_sql =~ "INSERT INTO platform.routing_l2vpn_services"
+
+      assert_receive {:jetstream_metric, "metrics.routing.bgp",
+                      %MetricBatch{resource: %{device_id: ^canonical}}}
+
+      assert_receive {:jetstream_metric, "metrics.routing.igp",
+                      %MetricBatch{resource: %{device_id: ^canonical}}}
+
+      assert_receive {:jetstream_metric, "metrics.routing.bfd",
+                      %MetricBatch{resource: %{device_id: ^canonical}}}
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
   end
 
   describe "TelemetryPublisher (telemetry-writer MetricBatch + OCSF) and BfdFlapTracker" do

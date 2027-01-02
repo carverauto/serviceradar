@@ -13,6 +13,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
     never evicting entries from truncated, failed, or incomplete polls.
   """
 
+  alias ServiceRadar.Inventory.DeviceUidResolver
   alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts
   alias ServiceRadar.Repo
 
@@ -53,13 +54,18 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
   def ingest_payload(message, opts \\ []) when is_binary(message) do
     case Jason.decode(message) do
       {:ok, %{} = snapshot} ->
-        device_uid = to_string(Upserts.get_val(snapshot, :device_uid, "") || "")
+        raw_device_uid =
+          snapshot |> Upserts.get_val(:device_uid, "") |> to_string() |> String.trim()
+
         generation = parse_generation(Upserts.get_val(snapshot, :generation))
 
-        if device_uid == "" or generation <= 0 do
+        if raw_device_uid == "" or generation <= 0 do
           {:error, :invalid_l2_snapshot}
         else
-          with {:ok, result} <- ingest_snapshot(device_uid, generation, snapshot, opts) do
+          repo = Keyword.get(opts, :repo, Repo)
+          device_uid = DeviceUidResolver.resolve(raw_device_uid, repo: repo)
+
+          with {:ok, result} <- do_ingest_snapshot(device_uid, generation, snapshot, opts) do
             if result.completed_tables != [] do
               prune_opts =
                 opts
@@ -68,7 +74,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
                 |> Keyword.put(:completed_tables, result.completed_tables)
                 |> Keyword.put_new(:now, result.observed_at)
 
-              _ = prune_absent(device_uid, prune_opts)
+              _ = prune_absent(result.device_uid, prune_opts)
             end
 
             :ok
@@ -93,6 +99,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
           {:ok, map()} | {:error, term()}
   def ingest_snapshot(device_uid, generation, snapshot, opts \\ [])
       when is_binary(device_uid) and is_integer(generation) and is_map(snapshot) do
+    repo = Keyword.get(opts, :repo, Repo)
+    resolved_device_uid = DeviceUidResolver.resolve(device_uid, repo: repo)
+    do_ingest_snapshot(resolved_device_uid, generation, snapshot, opts)
+  end
+
+  defp do_ingest_snapshot(device_uid, generation, snapshot, opts) do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
     observed_at = parse_timestamp(Upserts.get_val(snapshot, :observed_at)) || now
