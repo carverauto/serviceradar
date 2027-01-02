@@ -418,11 +418,47 @@ producer_schedules:
       feed_key: primary
 ```
 
+### Import network configurations
+
+For one-way imports, declare both `ncm-config-ingest:v1` and
+`artifact-staging:v1` in the package manifest. Core matches the approved
+package to the host's attestation and checks that both capabilities are
+declared and granted. Use the existing artifact and result calls.
+
+Stage each UTF-8 configuration separately. Return only metadata and artifact
+references in `Result.details` because viewers can read status details.
+Set both result labels, `kind=ncm_config_batch` and
+`schema=serviceradar.ncm_config_batch.v1`. Put each configuration in the
+`details.entries` array with the following information.
+
+- Supply the entry's `device_uid` or a `device_lookup` that identifies one
+  active device, for example an `external_source` and `external_device_id`
+  pair. Core refuses missing or ambiguous matches.
+- Set `config_kind` to `running`, `startup`, or `scoped_gnmi`. Use the committed
+  `artifact.object_key` in the form
+  `agent-artifacts/<agent_id>/<assignment_id>/ncm-config/<config_kind>/<32-lowercase-hex-digits>`
+  and the hex digest of the staged bytes in `artifact.sha256`.
+- Set `secrets_masked` to the boolean `true` if the provider masked secrets.
+  It defaults to `false` for these batches. Include `external_revision_id`
+  and an ISO 8601 `retrieved_at` when available. For YANG snapshots, specify
+  `config_format`, `yang_models`, and `scope_paths` instead of relying on the
+  default `cli_text` format.
+
+Use a fresh object key for each new observation, even when the bytes are
+unchanged. If a batch is redelivered, Core reuses the existing capture for
+the same object key, resolved device UID, configuration kind, and digest.
+
+Core records the host-attested plugin as `wasm:<plugin_id>` and the transport
+as `external_ncm`. Legacy OpenText NOM `running_config` results retain their
+existing artifact keys and default to masked. Without provenance, the legacy
+source remains `opentext-nom`. See the [SRQL reference](./srql-language-reference.md#queryable-entities)
+for capture filters.
+
 ## Capability and Permission Model
 
 Capabilities and permissions are the core of the plugin security model. They are declared in the manifest and approved during import review. The agent enforces both the capability list and the permission allowlists on every host call.
 
-- **Capabilities** name the host functions a plugin is allowed to call — for example, retrieving its config, writing agent runtime logs, emitting first-class telemetry, submitting a result, making HTTP requests, or opening TCP/UDP connections. A plugin cannot call a host function it did not declare.
+- **Capabilities** authorize host functions such as retrieving plugin configuration, writing runtime logs, emitting telemetry, submitting results, making HTTP requests, or opening TCP/UDP connections. A plugin cannot call a host function it did not declare. Core also checks capabilities for operations such as [network configuration imports](#import-network-configurations).
 - **Permissions** are the allowlists that scope those capabilities — for example, the set of HTTP hostnames, CIDR networks, and ports a plugin may reach. Network access is denied by default and only widened by explicit allowlist entries.
 
 Because capabilities and permissions are visible in the manifest, reviewers can see a plugin's full blast radius before approving it. Always confirm them during import review, especially for plugins assigned to customer edge agents or networks that can reach sensitive systems.

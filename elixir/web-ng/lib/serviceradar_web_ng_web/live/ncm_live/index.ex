@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   alias ServiceRadarWebNGWeb.NcmLive.Events
   alias ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents
   alias ServiceRadarWebNGWeb.NcmLive.Forms
+  alias ServiceRadarWebNGWeb.NcmLive.ProfilesComponents
   alias ServiceRadarWebNGWeb.NcmLive.ScriptsComponents
 
   @tabs [
@@ -31,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     {"changes", "Recent Changes"},
     {"search", "Config Search"},
     {"compare", "Compare / Diff"},
+    {"profiles", "Profiles"},
     {"scripts", "Command Scripts"},
     {"diagnostics", "Diagnostics"},
     {"executions", "Rollouts"},
@@ -71,6 +73,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> stream(:selected_execution_targets, [])
      |> stream(:compliance_packs, [])
      |> assign(:compliance_results, [])
+     |> stream(:profiles, [])
      |> assign(:can_run_diag, false)
      |> assign(:can_exec_script, false)
      |> assign(:can_restore, false)
@@ -232,6 +235,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   def handle_event("restore_revision", %{"id" => rev_id, "device_uid" => device_uid}, socket),
     do: Events.handle_restore(rev_id, device_uid, socket)
 
+  def handle_event("filter_revisions", %{"revision_filters" => params}, socket),
+    do: Events.handle_filter_revisions(params, socket)
+
+  def handle_event("toggle_supersede_external_ncm", %{"id" => id, "enabled" => enabled}, socket),
+    do: Events.handle_toggle_supersede_external_ncm(id, enabled, socket)
+
   def handle_event("save_script", %{"script" => params}, socket), do: Events.handle_save_script(params, socket)
 
   def handle_event("launch_script", %{"launch_script" => params}, socket), do: Events.handle_launch_script(params, socket)
@@ -371,6 +380,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               can_run_diag={@can_run_diag}
               device_uid={@device_uid}
               capabilities={@gnmi_capabilities}
+              revision_filter_form={@revision_filter_form}
             />
           <% "changes" -> %>
             <BackupsComponents.changes_panel captures={@captures} />
@@ -385,6 +395,11 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               revisions={@revisions}
               diff_result={@diff_result}
               diff_mode={@diff_mode}
+            />
+          <% "profiles" -> %>
+            <ProfilesComponents.profiles_panel
+              profiles={@streams.profiles}
+              can_manage={@can_exec_script}
             />
           <% "scripts" -> %>
             <ScriptsComponents.scripts_panel

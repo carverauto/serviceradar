@@ -197,8 +197,9 @@ placed in the result details, because status details are viewer-readable. NA
 masking removes passwords and communities, but the rest of the config is still
 operator data. If staging fails the run fails
 with `opentext_nom_config_artifact_failed`. Core fetches the artifact from the
-reporting agent's `agent-artifacts/<agent_id>/` prefix, verifies its SHA-256,
-and records a network config revision; see `NetworkConfig.PluginIngestor`.
+reporting agent's `agent-artifacts/<agent_id>/` prefix and verifies its SHA-256.
+If a successful retrieval produces no capture, check the **External NCM Policy**
+on matching profiles under **NCM -> Profiles**.
 
 Network Automation must have the HTTP-JSON wrapper enabled
 (`<option name="api/restwrapper/enabled">true</option>` in
@@ -376,8 +377,7 @@ can delete them without ingesting a partial run. Core deletes staged NOM objects
 after both successful and failed ingestion, including download/hash failures.
 Each upload has a unique per-attempt key, so delayed cleanup cannot delete a newer run.
 Core binds reads and deletes to the host-attested agent and assignment.
-Cleanup failure remains retryable through retained plugin-result admission. The operator-only revision is
-the retained config; status details carry references, never config bodies.
+Cleanup failure remains retryable through retained plugin-result admission.
 
 Delivery loss after a remote commit but before its reference is returned remains
 an uploader lifecycle limitation: the plugin cannot delete an object whose

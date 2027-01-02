@@ -186,10 +186,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
          :ok <- reject_cross_kind_ids(attrs, :restore),
          true <- is_binary(rev_id) and rev_id != "",
          {:ok, %Revision{} = rev} <- Revision.get_by_id(rev_id, actor: actor),
+         :ok <- Validator.validate_restore_allowed(rev),
          :ok <-
            Validator.validate_targets_restore_owner(devices, rev.device_uid, rev.vendor_syntax),
          is_yang = rev.config_format in ["yang_json_ietf", "yang_json"],
-         requested = if(is_yang, do: "gnmi", else: meta["transport"] || "ssh"),
+         requested = Validator.resolve_restore_transport(rev, meta),
          origin = GnmiPath.fetch_origin(meta, "gnmi_origin", "openconfig"),
          restore_scopes = restore_scope_targets(rev, origin),
          merged_meta =

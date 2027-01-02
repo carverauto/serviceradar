@@ -14,6 +14,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.CommandBuilder do
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetTransportValidator, as: Validator
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.TargetResolver
@@ -276,8 +277,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.CommandBuilder do
       end
 
     with true <- is_binary(rev_id) and rev_id != "",
-         {:ok, %Revision{body: body, device_uid: rev_device_uid, config_format: rev_fmt}} <-
+         {:ok, %Revision{body: body, device_uid: rev_device_uid, config_format: rev_fmt} = rev} <-
            Revision.get_by_id(rev_id, actor: actor),
+         :ok <- Validator.validate_restore_allowed(rev),
          true <- rev_fmt == "cli_text" || {:error, :unsupported_cli_restore_format},
          :ok <- ensure_revision_device_matches(rev_device_uid, target.device_uid),
          :ok <- ChasmCompiler.validate_restore(target.vendor_syntax, body) do

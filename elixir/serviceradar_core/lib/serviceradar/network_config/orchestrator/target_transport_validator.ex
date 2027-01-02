@@ -77,6 +77,34 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetTransportValidator do
     end
   end
 
+  @doc """
+  Rejects restores targeting a revision whose secrets are masked (`secrets_masked: true`).
+  """
+  @spec validate_restore_allowed(Revision.t()) :: :ok | {:error, :cannot_restore_masked_revision}
+  def validate_restore_allowed(%Revision{secrets_masked: true}),
+    do: {:error, :cannot_restore_masked_revision}
+
+  def validate_restore_allowed(%Revision{}), do: :ok
+
+  @doc """
+  Resolves the requested direct device transport for a `:restore` execution.
+  Never infers `"external_ncm"` as a direct device transport.
+  """
+  @spec resolve_restore_transport(Revision.t(), map()) :: String.t()
+  def resolve_restore_transport(%Revision{} = rev, meta) when is_map(meta) do
+    if rev.config_format in ["yang_json_ietf", "yang_json"] do
+      "gnmi"
+    else
+      case meta["transport"] do
+        t when t in [nil, "", "external_ncm"] -> "ssh"
+        other -> other
+      end
+    end
+  end
+
+  def validate_restore_by_format(_is_yang, %Revision{secrets_masked: true}, _resolved, _meta),
+    do: {:error, :cannot_restore_masked_revision}
+
   def validate_restore_by_format(true, %Revision{} = rev, resolved, meta) do
     if Enum.any?(resolved, &(&1.resolved_transport.transport != "gnmi")) do
       {:error, :unsupported_cli_restore_format}

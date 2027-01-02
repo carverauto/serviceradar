@@ -105,27 +105,28 @@ fn revisions_project_filter_and_sort_yang_fields() {
     ))
     .expect("revision yang query compiles");
     assert!(sql.contains("'config_format', r.config_format"));
-    assert!(sql.contains("'transport_used', r.transport_used"));
+    assert!(sql.contains("'transport_used', COALESCE(c.transport_used, r.transport_used)"));
     assert!(sql.contains("'capture_transport_used', c.transport_used"));
+    assert!(sql.contains("'revision_transport_used', r.transport_used"));
     assert!(sql.contains("'yang_models', r.yang_models"));
     assert!(sql.contains("'scope_paths', r.scope_paths"));
     assert!(sql.contains("r.config_format = $1"));
-    assert!(sql.contains("r.transport_used = $2"));
+    assert!(sql.contains("COALESCE(c.transport_used, r.transport_used) = $2"));
     assert!(sql.contains("jsonb_array_elements(r.yang_models) AS m WHERE m->>'name' = $3"));
-    assert!(sql.contains("ORDER BY r.transport_used ASC NULLS LAST"));
+    assert!(sql.contains("ORDER BY COALESCE(c.transport_used, r.transport_used) ASC NULLS LAST"));
     assert_eq!(binds.len(), 5);
 
     let (unknown_sql, _) = to_sql_and_params(&plan_for_query(
         "in:network_config_revisions transport_used:unknown",
     ))
     .expect("unknown transport query compiles");
-    assert!(unknown_sql.contains("r.transport_used IS NULL"));
+    assert!(unknown_sql.contains("COALESCE(c.transport_used, r.transport_used) IS NULL"));
 
     let (known_sql, _) = to_sql_and_params(&plan_for_query(
         "in:network_config_revisions !transport_used:unknown",
     ))
     .expect("not-unknown transport query compiles");
-    assert!(known_sql.contains("r.transport_used IS NOT NULL"));
+    assert!(known_sql.contains("COALESCE(c.transport_used, r.transport_used) IS NOT NULL"));
 
     let (sort_models_sql, _) = to_sql_and_params(&plan_for_query(
         "in:network_config_revisions sort:yang_models:asc",
@@ -168,7 +169,9 @@ fn revisions_filter_and_sort_scope_paths() {
         "in:network_config_revisions scope_paths:/interfaces/interface[name=Ethernet1]/config sort:scope_paths:asc",
     ))
     .expect("revision scope_paths query compiles");
-    assert!(sql.contains("jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') = $1"));
+    assert!(sql.contains(
+        "jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') = $1"
+    ));
     assert!(sql.contains("ORDER BY COALESCE(r.scope_paths->0->>'path', '') ASC NULLS LAST"));
     assert_eq!(binds.len(), 3);
 
@@ -190,4 +193,77 @@ fn revisions_filter_and_sort_scope_paths() {
     .expect("list scope_paths query compiles");
     assert!(in_sql.contains("= ANY($1)"));
     assert_eq!(in_binds.len(), 4);
+}
+
+#[test]
+fn revisions_project_filter_and_sort_external_ncm_fields() {
+    let (sql, binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions transport_used:external_ncm secrets_masked:true external_revision_id:998123 sort:external_revision_id:desc",
+    ))
+    .expect("revision external_ncm query compiles");
+    assert!(sql.contains("'secrets_masked', c.secrets_masked"));
+    assert!(sql.contains("'revision_secrets_masked', r.secrets_masked"));
+    assert!(sql.contains("'external_revision_id', c.external_revision_id"));
+    assert!(sql.contains("COALESCE(c.transport_used, r.transport_used) = $1"));
+    assert!(sql.contains("c.secrets_masked = $2"));
+    assert!(sql.contains("c.external_revision_id = $3"));
+    assert!(sql.contains("ORDER BY c.external_revision_id DESC NULLS LAST"));
+    assert_eq!(binds.len(), 5);
+
+    let (sort_masked_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions sort:secrets_masked:asc",
+    ))
+    .expect("revision secrets_masked sort compiles");
+    assert!(sort_masked_sql.contains("ORDER BY c.secrets_masked ASC NULLS LAST"));
+}
+
+#[test]
+fn revisions_source_filter_preserves_legacy_opentext_nom_alias() {
+    let (eq_sql, eq_binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions source:opentext-nom",
+    ))
+    .expect("legacy source query compiles");
+    assert!(eq_sql.contains("c.source = ANY($1)"));
+    assert!(matches!(
+        eq_binds.first(),
+        Some(BindParam::TextArray(values))
+            if values == &["opentext-nom".to_string(), "wasm:opentext-nom".to_string()]
+    ));
+
+    let (neq_sql, neq_binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions !source:opentext-nom",
+    ))
+    .expect("negated legacy source query compiles");
+    assert!(neq_sql.contains("NOT (c.source = ANY($1))"));
+    assert!(matches!(
+        neq_binds.first(),
+        Some(BindParam::TextArray(values))
+            if values == &["opentext-nom".to_string(), "wasm:opentext-nom".to_string()]
+    ));
+
+    let (in_sql, in_binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions source:(opentext-nom,ncm-chasm)",
+    ))
+    .expect("list legacy source query compiles");
+    assert!(in_sql.contains("c.source = ANY($1)"));
+    assert!(matches!(
+        in_binds.first(),
+        Some(BindParam::TextArray(values))
+            if values
+                == &[
+                    "opentext-nom".to_string(),
+                    "ncm-chasm".to_string(),
+                    "wasm:opentext-nom".to_string(),
+                ]
+    ));
+
+    let (exact_sql, exact_binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions source:wasm:opentext-nom",
+    ))
+    .expect("attested wasm source query compiles");
+    assert!(exact_sql.contains("c.source = $1"));
+    assert!(matches!(
+        exact_binds.first(),
+        Some(BindParam::Text(value)) if value == "wasm:opentext-nom"
+    ));
 }

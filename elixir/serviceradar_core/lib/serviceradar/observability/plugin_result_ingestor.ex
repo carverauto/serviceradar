@@ -83,7 +83,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
 
   def ingest_durable(payload, status, opts) when is_map(payload) do
     payload =
-      payload |> StreamAddressReduction.reduce() |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      payload
+      |> StreamAddressReduction.reduce()
+      |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      |> PluginIngestor.sanitize_payload()
 
     status = StreamAddressReduction.reduce(status)
     actor = SystemActor.system(:plugin_result_ingestor)
@@ -156,7 +159,8 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
         Keyword.get(opts, :defer_artifact_cleanup, true),
         payload
         |> StreamAddressReduction.reduce()
-        |> DeviceDiscoveryIngestor.sanitize_awx_payload(),
+        |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+        |> PluginIngestor.sanitize_payload(),
         StreamAddressReduction.reduce(status)
       )
 
@@ -171,7 +175,10 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
   @spec ingest(map() | list(), map()) :: :ok | {:error, term()}
   def ingest(payload, status) when is_map(payload) do
     payload =
-      payload |> StreamAddressReduction.reduce() |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      payload
+      |> StreamAddressReduction.reduce()
+      |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      |> PluginIngestor.sanitize_payload()
 
     status = StreamAddressReduction.reduce(status)
     handler_context = %{defer_cleanup?: false}
@@ -238,6 +245,7 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
       payload
       |> StreamAddressReduction.reduce()
       |> DeviceDiscoveryIngestor.sanitize_awx_payload()
+      |> PluginIngestor.sanitize_payload()
       |> PluginIngestor.discard_artifacts(StreamAddressReduction.reduce(status))
 
       error_text = handler_error_text(e)

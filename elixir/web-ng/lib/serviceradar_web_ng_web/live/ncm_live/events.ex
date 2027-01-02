@@ -11,10 +11,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.NcmLive.Forms
   alias ServiceRadarWebNGWeb.NcmLive.GnmiEvents
+  alias ServiceRadarWebNGWeb.NcmLive.ProfileEvents
 
   def load_tab_async(socket, tab) do
     scope = socket.assigns.current_scope
     device_uid = socket.assigns.device_uid
+    revision_filters = Map.get(socket.assigns, :revision_filters) || Forms.default_revision_filters()
 
     socket
     |> assign(:loading, true)
@@ -22,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     |> start_async({:ncm_load, tab}, fn ->
       case tab do
         "backups" ->
-          revs = Ncm.list_revisions(scope, device_uid: device_uid)
+          revs = Ncm.list_revisions(scope, revision_query_opts(device_uid, revision_filters))
 
           caps =
             if is_binary(device_uid) and device_uid != "", do: Ncm.get_capabilities(scope, device_uid), else: {:ok, nil}
@@ -46,6 +48,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
         "compliance" ->
           {Ncm.list_compliance_packs(scope), Ncm.list_compliance_results(scope, device_uid: device_uid)}
+
+        "profiles" ->
+          Ncm.list_profiles(scope)
 
         _ ->
           {:ok, []}
@@ -85,6 +90,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   def apply_loaded(socket, "compliance", {{:error, reason}, _}), do: assign(socket, :error, inspect(reason))
 
   def apply_loaded(socket, "compliance", {_, {:error, reason}}), do: assign(socket, :error, inspect(reason))
+
+  def apply_loaded(socket, "profiles", {:ok, rows}), do: stream(socket, :profiles, rows, reset: true)
 
   def apply_loaded(socket, _tab, {:error, reason}), do: assign(socket, :error, inspect(reason))
   def apply_loaded(socket, _tab, _), do: socket
@@ -181,6 +188,14 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
            |> assign(:active_tab, "executions")
            |> load_tab_async("executions")}
 
+        {:error, :cannot_restore_masked_revision} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Cannot restore a revision whose secrets are masked. Capture an unmasked revision first."
+           )}
+
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, "Restore failed: #{inspect(reason)}")}
       end
@@ -188,6 +203,37 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
       {:noreply, put_flash(socket, :error, "Requires ncm.configs.restore permission")}
     end
   end
+
+  defdelegate handle_toggle_supersede_external_ncm(id, enabled_str, socket), to: ProfileEvents
+
+  def handle_filter_revisions(params, socket) when is_map(params) do
+    filters =
+      Map.merge(
+        Forms.default_revision_filters(),
+        Map.take(params, ["transport_used", "secrets_masked", "external_revision_id", "sort_by", "sort_dir"])
+      )
+
+    {:noreply,
+     socket
+     |> assign(:revision_filters, filters)
+     |> assign(:revision_filter_form, to_form(filters, as: :revision_filters))
+     |> load_tab_async("backups")}
+  end
+
+  defp revision_query_opts(device_uid, filters) do
+    [
+      device_uid: device_uid,
+      transport_used: Ncm.non_blank(filters["transport_used"]),
+      secrets_masked: parse_filter_bool(filters["secrets_masked"]),
+      external_revision_id: Ncm.non_blank(filters["external_revision_id"]),
+      sort_by: Ncm.non_blank(filters["sort_by"]) || "retrieved_at",
+      sort_dir: Ncm.non_blank(filters["sort_dir"]) || "desc"
+    ]
+  end
+
+  defp parse_filter_bool("true"), do: true
+  defp parse_filter_bool("false"), do: false
+  defp parse_filter_bool(_), do: nil
 
   def handle_save_script(params, socket) do
     scope = socket.assigns.current_scope

@@ -1197,6 +1197,8 @@ CREATE TABLE public.network_config_revisions (
     vendor_syntax    TEXT NOT NULL DEFAULT 'cisco_ios',
     config_format    TEXT NOT NULL DEFAULT 'cli_text',
     transport_used   TEXT,
+    secrets_masked   BOOLEAN NOT NULL DEFAULT FALSE,
+    external_revision_id TEXT,
     yang_models      JSONB NOT NULL DEFAULT '[]'::jsonb,
     scope_paths      JSONB NOT NULL DEFAULT '[]'::jsonb,
     stanza_count     INTEGER NOT NULL DEFAULT 0
@@ -1215,7 +1217,10 @@ CREATE TABLE public.network_config_captures (
     lines_added          INTEGER NOT NULL DEFAULT 0,
     lines_removed        INTEGER NOT NULL DEFAULT 0,
     transport_used       TEXT,
-    config_format        TEXT NOT NULL DEFAULT 'cli_text'
+    config_format        TEXT NOT NULL DEFAULT 'cli_text',
+    secrets_masked       BOOLEAN NOT NULL DEFAULT FALSE,
+    external_revision_id TEXT,
+    metadata             JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE OR REPLACE VIEW platform.network_config_captures AS SELECT * FROM public.network_config_captures;
 

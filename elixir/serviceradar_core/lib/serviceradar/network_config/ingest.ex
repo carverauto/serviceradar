@@ -53,6 +53,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     vendor_hint = Map.get(attrs, :vendor_syntax) || Map.get(attrs, "vendor_syntax")
     cfg_format = config_format(attrs)
     transport_used = transport_used(attrs)
+    secrets_masked = secrets_masked(attrs)
+    external_revision_id = external_revision_id(attrs)
     yang_models = yang_models(attrs)
     scope_paths = scope_paths(attrs)
     body = Map.get(attrs, :body) || Map.get(attrs, "body") || ""
@@ -64,6 +66,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         parsed
         |> Map.put(:config_format, cfg_format)
         |> Map.put(:transport_used, transport_used)
+        |> Map.put(:secrets_masked, secrets_masked)
+        |> Map.put(:external_revision_id, external_revision_id)
         |> Map.put(:yang_models, yang_models)
         |> Map.put(:scope_paths, scope_paths)
 
@@ -157,15 +161,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp maybe_project(
-         _config_kind,
-         _projector,
-         _device_uid,
-         _revision,
-         _facts,
-         _capture_id,
-         _actor
-       ), do: :ok
+  defp maybe_project(_kind, _projector, _device_uid, _revision, _facts, _capture_id, _actor),
+    do: :ok
 
   @doc """
   What a resubmission of an already-recorded body should do.
@@ -274,6 +271,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
        ) do
     with {:ok, verified} <-
            Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
+         {:ok, verified} <- Persistence.maybe_mark_secrets_masked(verified, parsed, actor),
          {:ok, reconciled, stanzas} <-
            Persistence.reconcile_stanzas(verified, body, parsed, now, actor),
          :ok <-
@@ -337,12 +335,15 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
       vendor_syntax: parsed.vendor_syntax,
       config_format: Map.get(parsed, :config_format, "cli_text"),
       transport_used: Map.get(parsed, :transport_used),
+      secrets_masked: Map.get(parsed, :secrets_masked, false),
+      external_revision_id: Map.get(parsed, :external_revision_id),
       yang_models: Map.get(parsed, :yang_models, []),
       scope_paths: Map.get(parsed, :scope_paths, []),
       stanza_count: length(parsed.stanzas)
     }
 
     with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+         {:ok, revision} <- Persistence.maybe_mark_secrets_masked(revision, parsed, actor),
          {:ok, {lines_added, lines_removed}} <-
            Persistence.compute_diff_counts(latest, revision.body),
          {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),
@@ -445,8 +446,28 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
   defp transport_used(attrs) do
     case Map.get(attrs, :transport_used) || Map.get(attrs, "transport_used") do
-      t when t in ["ssh", "telnet", "gnmi"] -> t
+      t when t in ["ssh", "telnet", "gnmi", "external_ncm"] -> t
       _ -> nil
+    end
+  end
+
+  defp secrets_masked(attrs) do
+    case Map.fetch(attrs, :secrets_masked) do
+      {:ok, val} when is_boolean(val) -> val
+      _ -> Map.get(attrs, "secrets_masked") == true
+    end
+  end
+
+  defp external_revision_id(attrs) do
+    case Map.get(attrs, :external_revision_id) || Map.get(attrs, "external_revision_id") do
+      val when is_binary(val) ->
+        case String.trim(val) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
     end
   end
 

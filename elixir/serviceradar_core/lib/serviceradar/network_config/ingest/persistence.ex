@@ -294,6 +294,17 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
     {:ok, revision}
   end
 
+  @spec maybe_mark_secrets_masked(Revision.t(), map(), map()) ::
+          {:ok, Revision.t()} | {:error, term()}
+  def maybe_mark_secrets_masked(%Revision{secrets_masked: true} = revision, _parsed, _actor),
+    do: {:ok, revision}
+
+  def maybe_mark_secrets_masked(%Revision{} = revision, %{secrets_masked: true}, actor) do
+    Revision.mark_secrets_masked(revision, %{}, actor: actor)
+  end
+
+  def maybe_mark_secrets_masked(%Revision{} = revision, _parsed, _actor), do: {:ok, revision}
+
   @spec maybe_evaluate_compliance(boolean(), Revision.t(), [map()], DateTime.t(), map()) ::
           :ok | {:error, term()}
   def maybe_evaluate_compliance(false, _revision, _stanzas, _now, _actor), do: :ok
@@ -344,6 +355,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
         source: source,
         transport_used: Map.get(parsed, :transport_used),
         config_format: Map.get(parsed, :config_format, "cli_text"),
+        secrets_masked: Map.get(parsed, :secrets_masked, false),
+        external_revision_id: Map.get(parsed, :external_revision_id),
         revision_id: rev_id,
         previous_revision_id: prev_rev_id,
         captured_at: now,

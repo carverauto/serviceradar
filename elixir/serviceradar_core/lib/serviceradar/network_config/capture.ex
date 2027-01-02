@@ -48,6 +48,8 @@ defmodule ServiceRadar.NetworkConfig.Capture do
         :source,
         :transport_used,
         :config_format,
+        :secrets_masked,
+        :external_revision_id,
         :revision_id,
         :previous_revision_id,
         :captured_at,
@@ -115,6 +117,8 @@ defmodule ServiceRadar.NetworkConfig.Capture do
     attribute :source, :string, allow_nil?: false, public?: true
     attribute :transport_used, :string, allow_nil?: true, public?: true
     attribute :config_format, :string, allow_nil?: false, default: "cli_text", public?: true
+    attribute :secrets_masked, :boolean, allow_nil?: false, default: false, public?: true
+    attribute :external_revision_id, :string, allow_nil?: true, public?: true
     attribute :revision_id, :uuid, allow_nil?: false, public?: true
     attribute :previous_revision_id, :uuid, allow_nil?: true, public?: true
     attribute :captured_at, :utc_datetime_usec, allow_nil?: false, public?: true
