@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "critical",
+    "title": "Asterisk PBX SIP signaling is down"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a critical alert when an Asterisk PBX SIP probe reports down or SIP RTT crosses the critical threshold.",
+  "event": {
+    "log_name": "alert.asterisk_pbx_monitoring.asterisk_sip_down",
+    "message": "Asterisk PBX SIP signaling is down"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "enabled",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "asterisk-sip-signaling-health",
+      "to_status": "down"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "asterisk-sip-signaling-health",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "asterisk_sip_down",
+  "priority": 10,
+  "renotify_seconds": 21600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

@@ -1,0 +1,4 @@
+{
+  "sip_rtt_warn_ms": 150,
+  "sip_rtt_crit_ms": 500
+}

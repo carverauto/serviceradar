@@ -211,6 +211,9 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
 
     test "every built-in pack rule matches only its own check's transition, and nothing else opens that alert" do
       expected = %{
+        "asterisk_sip_down" => {"asterisk-sip-signaling-health", "down"},
+        "asterisk_sip_degraded" => {"asterisk-sip-signaling-health", "degraded"},
+        "asterisk_ari_endpoints_degraded" => {"asterisk-ari-endpoint-availability", "degraded"},
         "storage_entitlement_hard_cap" => {"storage-entitlement-utilization", "down"},
         "camera_continuous_recording_silence" => {"camera-continuous-recording-silence", "down"},
         "http_api_journey_down" => {"http-api-journey-health", "down"},
@@ -255,6 +258,116 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
         automatic = AlertRuleSync.build_rule_attrs(checks[slug])
         automatic_statuses = List.wrap(automatic.match["attribute_equals"]["to_status"])
         refute automatic.enabled and status in automatic_statuses
+      end
+    end
+  end
+
+  describe "Built-in Pack (io.serviceradar.asterisk-pbx-monitoring)" do
+    test "SIP signaling check restricts probe health to SIP modes and ignores ARI/Prometheus failures" do
+      {:ok, pack} = BuiltinPacks.get_pack("asterisk-pbx-monitoring")
+      check = Enum.find(pack.checks, &(&1.normalized["slug"] == "asterisk-sip-signaling-health"))
+
+      cases = [
+        # No telemetry at all
+        {[], :unknown, "no_fresh_sip_telemetry"},
+        # Only ARI/Prometheus telemetry (including failures) -> no fresh SIP telemetry, never sip_probe_down
+        {[
+           asterisk_metric("asterisk.probe.up", 0, check: "ari", host: "192.0.2.10"),
+           asterisk_metric("asterisk.probe.up", 0, check: "prometheus", host: "192.0.2.10")
+         ], :unknown, "no_fresh_sip_telemetry"},
+        # Healthy SIP probes alongside failed ARI & Prometheus probes -> healthy
+        {[
+           asterisk_metric("asterisk.probe.up", 1, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.probe.up", 1, check: "sip_tcp", host: "192.0.2.10"),
+           asterisk_metric("asterisk.probe.up", 0, check: "ari", host: "192.0.2.10"),
+           asterisk_metric("asterisk.probe.up", 0, check: "prometheus", host: "192.0.2.10"),
+           asterisk_metric("asterisk.sip.rtt_ms", 28.5, check: "sip_wss", host: "192.0.2.10")
+         ], :healthy, "sip_signaling_healthy"},
+        # Failed SIP TCP probe alongside healthy SIP WSS probe -> sip_probe_down
+        {[
+           asterisk_metric("asterisk.probe.up", 1, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.probe.up", 0, check: "sip_tcp", host: "192.0.2.11")
+         ], :down, "sip_probe_down"},
+        # SIP RTT warning and critical thresholds
+        {[
+           asterisk_metric("asterisk.probe.up", 1, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.sip.rtt_ms", 28.5, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.sip.rtt_ms", 150.0, check: "sip_tcp", host: "192.0.2.11")
+         ], :degraded, "sip_rtt_degraded"},
+        {[
+           asterisk_metric("asterisk.probe.up", 1, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.sip.rtt_ms", 28.5, check: "sip_wss", host: "192.0.2.10"),
+           asterisk_metric("asterisk.sip.rtt_ms", 500.0, check: "sip_tcp", host: "192.0.2.11")
+         ], :down, "sip_rtt_critical"}
+      ]
+
+      for {rows, expected_status, expected_verdict} <- cases do
+        assert {:ok, result} =
+                 evaluate_with_inventory(check.normalized, &filter_asterisk_metrics(rows, &1))
+
+        assert {result.status, result.verdict} == {expected_status, expected_verdict}
+      end
+    end
+
+    test "ARI endpoint availability check evaluates the lowest per-PBX count across multiple PBXs" do
+      {:ok, pack} = BuiltinPacks.get_pack("asterisk-pbx-monitoring")
+
+      check =
+        Enum.find(pack.checks, &(&1.normalized["slug"] == "asterisk-ari-endpoint-availability"))
+
+      cases = [
+        {[], %{}, :unknown, "no_fresh_ari_telemetry"},
+        # PBX A reports 0 endpoints one second before PBX B reports 18 -> must still report down
+        {[
+           asterisk_metric("asterisk.ari.endpoints_online", 0,
+             check: "ari",
+             host: "192.0.2.10",
+             timestamp: "2027-01-02T11:59:59Z"
+           ),
+           asterisk_metric("asterisk.ari.endpoints_online", 18,
+             check: "ari",
+             host: "192.0.2.11",
+             timestamp: "2027-01-02T12:00:00Z"
+           )
+         ], %{}, :down, "ari_no_endpoints_online"},
+        # PBX A reports 2 endpoints before PBX B reports 18 with min_endpoints_online = 3 -> degraded
+        {[
+           asterisk_metric("asterisk.ari.endpoints_online", 2,
+             check: "ari",
+             host: "192.0.2.10",
+             timestamp: "2027-01-02T11:59:59Z"
+           ),
+           asterisk_metric("asterisk.ari.endpoints_online", 18,
+             check: "ari",
+             host: "192.0.2.11",
+             timestamp: "2027-01-02T12:00:00Z"
+           )
+         ], %{"min_endpoints_online" => 3}, :degraded, "ari_endpoints_below_minimum"},
+        # Both PBXs healthy above threshold -> healthy
+        {[
+           asterisk_metric("asterisk.ari.endpoints_online", 6,
+             check: "ari",
+             host: "192.0.2.10",
+             timestamp: "2027-01-02T11:59:59Z"
+           ),
+           asterisk_metric("asterisk.ari.endpoints_online", 18,
+             check: "ari",
+             host: "192.0.2.11",
+             timestamp: "2027-01-02T12:00:00Z"
+           )
+         ], %{"min_endpoints_online" => 3}, :healthy, "ari_endpoints_online"}
+      ]
+
+      for {rows, overrides, expected_status, expected_verdict} <- cases do
+        runner = fn query, _opts -> {:ok, %{rows: filter_asterisk_metrics(rows, query)}} end
+
+        assert {:ok, result} =
+                 DAGEngine.evaluate_target(check.normalized, %{},
+                   srql_runner: runner,
+                   parameter_overrides: overrides
+                 )
+
+        assert {result.status, result.verdict} == {expected_status, expected_verdict}
       end
     end
   end
@@ -1185,4 +1298,72 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
     do: {:healthy, "no_paused_guests"}
 
   defp expected_paused_guest_verdict(_guests), do: {:unknown, "paused_guest_state_unknown"}
+
+  defp asterisk_metric(metric_name, value, opts) do
+    %{
+      "metric_name" => metric_name,
+      "value" => value,
+      "target_device_ip" => Keyword.fetch!(opts, :host),
+      "timestamp" => Keyword.get(opts, :timestamp, "2027-01-02T12:00:00Z"),
+      "tags" => %{"check" => Keyword.fetch!(opts, :check)}
+    }
+  end
+
+  defp filter_asterisk_metrics(rows, query) do
+    metric_name =
+      case Regex.run(~r/metric_name:"([^"]+)"/, query) do
+        [_, name] -> name
+        _ -> nil
+      end
+
+    allowed_checks =
+      case Regex.run(~r/tags\.check:\(([^)]+)\)/, query) do
+        [_, list] ->
+          list |> String.split(",") |> Enum.map(&String.trim/1)
+
+        _ ->
+          case Regex.run(~r/tags\.check:"([^"]+)"/, query) do
+            [_, single] -> [single]
+            _ -> nil
+          end
+      end
+
+    value_eq =
+      case Regex.run(~r/\bvalue:([0-9]+(?:\.[0-9]+)?)\b/, query) do
+        [_, raw] -> elem(Float.parse(raw), 0)
+        _ -> nil
+      end
+
+    rows
+    |> Enum.filter(fn row ->
+      metric_ok = is_nil(metric_name) or row["metric_name"] == metric_name
+
+      check_ok =
+        is_nil(allowed_checks) or
+          get_in(row, ["tags", "check"]) in allowed_checks
+
+      value_ok = is_nil(value_eq) or row["value"] * 1.0 == value_eq
+
+      metric_ok and check_ok and value_ok
+    end)
+    |> sort_asterisk_metrics(query)
+    |> limit_asterisk_metrics(query)
+  end
+
+  defp sort_asterisk_metrics(rows, query) do
+    case Regex.run(~r/\bsort:(value|timestamp):(asc|desc)\b/, query) do
+      [_, "value", "asc"] -> Enum.sort_by(rows, & &1["value"], :asc)
+      [_, "value", "desc"] -> Enum.sort_by(rows, & &1["value"], :desc)
+      [_, "timestamp", "asc"] -> Enum.sort_by(rows, & &1["timestamp"], :asc)
+      [_, "timestamp", "desc"] -> Enum.sort_by(rows, & &1["timestamp"], :desc)
+      _ -> rows
+    end
+  end
+
+  defp limit_asterisk_metrics(rows, query) do
+    case Regex.run(~r/\blimit:(\d+)\b/, query) do
+      [_, raw] -> Enum.take(rows, String.to_integer(raw))
+      _ -> rows
+    end
+  end
 end

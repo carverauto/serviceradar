@@ -1,0 +1,238 @@
+{
+  "frames": [
+    {
+      "id": "probe_health",
+      "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2027-01-02T12:00:00Z",
+      "results": [
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 1,
+          "unit": "1",
+          "tags": {"check": "sip_wss", "host": "pbx01.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 1,
+          "unit": "1",
+          "tags": {"check": "sip_tcp", "host": "pbx01.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 1,
+          "unit": "1",
+          "tags": {"check": "ari", "host": "pbx01.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 1,
+          "unit": "1",
+          "tags": {"check": "prometheus", "host": "pbx01.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 1,
+          "unit": "1",
+          "tags": {"check": "sip_wss", "host": "pbx02.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.probe.up",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 0,
+          "unit": "1",
+          "tags": {"check": "sip_tcp", "host": "pbx02.example.com", "service_name": "asterisk", "service_type": "pbx", "source": "plugin:asterisk"},
+          "metadata": {"source": "plugin:asterisk"}
+        }
+      ]
+    },
+    {
+      "id": "sip_rtt",
+      "query": "in:timeseries_metrics metric_name:\"asterisk.sip.rtt_ms\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2027-01-02T12:00:00Z",
+      "results": [
+        {
+          "timestamp": "2027-01-02T11:30:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 24.5,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T11:40:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 31.2,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T11:45:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 52.0,
+          "unit": "ms",
+          "tags": {"check": "sip_tcp", "transport": "tcp", "status_code": "200", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T11:50:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 48.0,
+          "unit": "ms",
+          "tags": {"check": "sip_tcp", "transport": "tcp", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T11:55:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 168.4,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 27.8,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 44.2,
+          "unit": "ms",
+          "tags": {"check": "sip_tcp", "transport": "tcp", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 162.1,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        }
+      ]
+    },
+    {
+      "id": "ari_endpoints",
+      "query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_online\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2027-01-02T12:00:00Z",
+      "results": [
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.ari.endpoints_online",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 18,
+          "unit": "1",
+          "tags": {"check": "ari", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.ari.endpoints_online",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 6,
+          "unit": "1",
+          "tags": {"check": "ari", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        }
+      ]
+    },
+    {
+      "id": "ari_endpoints_total",
+      "query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_total\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2027-01-02T12:00:00Z",
+      "results": [
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.ari.endpoints_total",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 20,
+          "unit": "1",
+          "tags": {"check": "ari", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.ari.endpoints_total",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 8,
+          "unit": "1",
+          "tags": {"check": "ari", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        }
+      ]
+    }
+  ]
+}
