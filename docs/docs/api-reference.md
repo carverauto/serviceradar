@@ -504,6 +504,10 @@ samples and `flaps` counts recorded state transitions over the last hour,
 Each session in `data` includes a `timeline` with the same counters for
 that session over `1h`, `24h` and `7d`. Sessions are identified by
 `device_uid`, `vrf`, `local_ip`, `remote_ip` and `interface_name`.
+If the session, timeline or summary query fails, the endpoint returns
+HTTP 503 with `{"error":"bfd_telemetry_unavailable"}`.
+
+Use `mac_address` to filter both `l2/arp` and `l2/fdb` by MAC address.
 
 Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
 paths accept `cidr` for a single prefix. Without `cidr`, `limit` and `offset`

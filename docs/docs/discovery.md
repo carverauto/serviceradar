@@ -46,6 +46,8 @@ Interface badges identify link aggregation group (LAG) membership.
 Snapshots have per-device row limits. An incomplete or truncated table
 cannot establish that a missing entry has disappeared. Pruning requires
 a completed poll of that table and an entry older than the default 24-hour TTL.
+When a poll omits a VLAN or L2VPN service's MAC count, the inventory retains
+the previous count. A new row defaults to zero until a count is available.
 
 Open `/subnets` to explore IPv4 and IPv6 prefixes from the latest device
 configurations. Utilization compares addresses observed on interfaces, in
