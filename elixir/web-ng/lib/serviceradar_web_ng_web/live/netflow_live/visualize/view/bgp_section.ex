@@ -4,6 +4,12 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.BgpSection do
 
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess, only: [flow_get: 2]
 
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel
+
+  attr(:flow, :map, required: true)
+  attr(:arin_lookup, :map, default: %{})
+
   def render(assigns) do
     # Extract BGP data from flow
     as_path = flow_get(assigns.flow, ["as_path"]) || []
@@ -24,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.BgpSection do
       <div :if={length(@as_path) > 0} class="mb-3">
         <div class="text-xs font-semibold text-sr-muted mb-1">AS Path</div>
         <div class="flex items-center gap-1 flex-wrap font-mono text-sm">
-          <.as_path_display as_path={@as_path} />
+          <.as_path_display as_path={@as_path} arin_lookup={@arin_lookup} />
         </div>
       </div>
 
@@ -46,6 +52,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.BgpSection do
   end
 
   attr(:as_path, :list, required: true)
+  attr(:arin_lookup, :map, default: %{})
 
   def as_path_display(assigns) do
     path_length = length(assigns.as_path)
@@ -76,9 +83,18 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.BgpSection do
         <%= if index > 0 and Enum.at(@display_path, index - 1) != :ellipsis do %>
           <span class="text-sr-muted">→</span>
         <% end %>
-        <span class="px-2 py-0.5 rounded bg-sr-brand/10 text-sr-brand border border-sr-brand/20">
-          AS{item}
-        </span>
+        <%= if AsnLookup.parse_asn(item) do %>
+          <SecurityPanel.asn_lookup_button
+            asn={item}
+            label={"AS#{item}"}
+            arin_lookup={@arin_lookup}
+            class="px-2 py-0.5 rounded bg-sr-brand/10 text-sr-brand border border-sr-brand/20 hover:bg-sr-brand/20"
+          />
+        <% else %>
+          <span class="px-2 py-0.5 rounded bg-sr-brand/10 text-sr-brand border border-sr-brand/20">
+            AS{item}
+          </span>
+        <% end %>
       <% end %>
     <% end %>
     """

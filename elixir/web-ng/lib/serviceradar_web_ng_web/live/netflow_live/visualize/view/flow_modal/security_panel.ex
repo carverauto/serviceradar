@@ -2,12 +2,11 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup, only: [asn_rir_hint: 1]
+  import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup, only: [asn_rir_hint: 1, parse_asn: 1]
 
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext,
     only: [threat_severity_badge_variant: 1, threat_sources: 1]
 
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.Format, only: [to_int: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.Params, only: [normalize_optional_string: 1]
 
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel.NetworkInfo
@@ -57,7 +56,19 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
         Click any AS number above to load RIR WHOIS / RDAP details (ARIN, RIPE, APNIC, LACNIC, AFRINIC).
       </div>
       <div
-        :if={is_binary(Map.get(@arin_lookup, :error)) and Map.get(@arin_lookup, :error) != ""}
+        :if={
+          Map.get(@arin_lookup || %{}, :loading) == true and
+            is_integer(Map.get(@arin_lookup || %{}, :asn))
+        }
+        class="mt-1 text-sr-muted"
+      >
+        Loading WHOIS / RDAP details for AS{Map.get(@arin_lookup, :asn)}...
+      </div>
+      <div
+        :if={
+          is_binary(Map.get(@arin_lookup || %{}, :error)) and
+            Map.get(@arin_lookup || %{}, :error) != ""
+        }
         class="mt-2 text-rose-600 dark:text-rose-400"
       >
         {Map.get(@arin_lookup, :error)}
@@ -195,6 +206,42 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
     """
   end
 
+  attr(:asn, :any, required: true)
+  attr(:country_code, :any, default: nil)
+  attr(:arin_lookup, :map, default: %{})
+  attr(:label, :string, default: nil)
+  attr(:class, :any, default: "ml-2")
+
+  def asn_lookup_button(assigns) do
+    parsed_asn = parse_asn(assigns.asn)
+    active? = is_integer(parsed_asn) and Map.get(assigns.arin_lookup || %{}, :asn) == parsed_asn
+
+    assigns =
+      assigns
+      |> assign(:parsed_asn, parsed_asn)
+      |> assign(:active?, active?)
+      |> assign(:rir_hint, asn_rir_hint(assigns.country_code))
+      |> assign(:button_label, assigns.label || if(parsed_asn, do: "AS#{parsed_asn}"))
+
+    ~H"""
+    <button
+      :if={@parsed_asn}
+      type="button"
+      phx-click="netflow_lookup_asn"
+      phx-value-asn={@parsed_asn}
+      phx-value-rir-hint={@rir_hint}
+      aria-pressed={to_string(@active?)}
+      class={[
+        "cursor-pointer font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
+        @active? && "text-sr-brand",
+        @class
+      ]}
+    >
+      {@button_label}
+    </button>
+    """
+  end
+
   attr(:side, :string, required: true)
   attr(:geo, :any, default: nil)
   attr(:arin_lookup, :map, default: %{})
@@ -208,24 +255,15 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
       |> assign(:as_number, as_number)
       |> assign(:as_name, as_name)
       |> assign(:country_code, country_code)
-      |> assign(:asn_selected, Map.get(assigns.arin_lookup || %{}, :asn))
 
     ~H"""
     <div class="mt-1 text-sr-muted">
       {@side}: <span class="font-mono">{@location_label}</span>
-      <button
-        :if={is_integer(@as_number) and @as_number > 0}
-        type="button"
-        phx-click="netflow_lookup_asn"
-        phx-value-asn={@as_number}
-        phx-value-rir-hint={asn_rir_hint(@country_code)}
-        class={[
-          "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-          @asn_selected == @as_number && "text-sr-brand"
-        ]}
-      >
-        AS{@as_number}
-      </button>
+      <.asn_lookup_button
+        asn={@as_number}
+        country_code={@country_code}
+        arin_lookup={@arin_lookup}
+      />
       <span :if={is_binary(@as_name) and @as_name != ""} class="ml-2 font-mono text-sr-muted">
         {@as_name}
       </span>
@@ -234,15 +272,20 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
   end
 
   defp geo_asn(geo) when is_map(geo) do
+    country_code =
+      normalize_optional_string(Map.get(geo, :country_iso2) || Map.get(geo, :country_code))
+
     location =
-      [Map.get(geo, :country_code), Map.get(geo, :country_name)]
+      [country_code, Map.get(geo, :country_name)]
       |> Enum.filter(&is_binary/1)
       |> Enum.map(&String.trim/1)
       |> Enum.reject(&(&1 == ""))
       |> Enum.join(" ")
 
-    {location, to_int(Map.get(geo, :as_number)), normalize_optional_string(Map.get(geo, :as_name)),
-     normalize_optional_string(Map.get(geo, :country_code))}
+    as_number = parse_asn(Map.get(geo, :asn) || Map.get(geo, :as_number))
+    as_name = normalize_optional_string(Map.get(geo, :as_org) || Map.get(geo, :as_name))
+
+    {location, as_number, as_name, country_code}
   end
 
   defp geo_asn(_geo), do: {"", nil, nil, nil}

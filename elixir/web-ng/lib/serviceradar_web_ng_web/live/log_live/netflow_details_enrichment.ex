@@ -4,9 +4,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.LogLive.Index.TrafficLabels, only: [format_netflow_bytes: 1]
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup, only: [asn_rir_hint: 1]
 
   alias ServiceRadarWebNGWeb.LogLive.Index, as: Panel
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel.NetworkInfo
 
   def panel(assigns) do
     ~H"""
@@ -88,8 +90,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
 
           <div>
             <div class="font-semibold">GeoIP / ASN</div>
-            <.netflow_geoip_asn_line side="Source" geo={Map.get(@context, :src_geo)} />
-            <.netflow_geoip_asn_line side="Dest" geo={Map.get(@context, :dst_geo)} />
+            <.netflow_geoip_asn_line
+              side="Source"
+              geo={Map.get(@context, :src_geo)}
+              arin_lookup={@arin_lookup || %{}}
+            />
+            <.netflow_geoip_asn_line
+              side="Dest"
+              geo={Map.get(@context, :dst_geo)}
+              arin_lookup={@arin_lookup || %{}}
+            />
           </div>
 
           <div>
@@ -144,79 +154,21 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
             </div>
           </div>
 
-          <div>
-            <div class="font-semibold">ipinfo.io/lite</div>
-            <%= if info = Map.get(@context, :src_ipinfo) do %>
-              <div class="mt-1 text-sr-muted">
-                Source:
-                <span class="font-mono">
-                  {Enum.join(
-                    Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                    ", "
-                  )}
-                  <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                    <button
-                      type="button"
-                      phx-click="netflow_lookup_asn"
-                      phx-value-asn={info.as_number}
-                      phx-value-rir-hint={asn_rir_hint(info.country_code)}
-                      class={[
-                        "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                        Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                      ]}
-                    >
-                      AS{info.as_number}
-                    </button>
-                  <% end %>
-                  <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                    <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                  <% end %>
-                </span>
-              </div>
-            <% else %>
-              <div class="mt-1 text-sr-muted">
-                Source: <span class="text-sr-muted">n/a</span>
-              </div>
-            <% end %>
-
-            <%= if info = Map.get(@context, :dst_ipinfo) do %>
-              <div class="mt-1 text-sr-muted">
-                Dest:
-                <span class="font-mono">
-                  {Enum.join(
-                    Enum.filter([info.city, info.region, info.country_code], &(&1 && &1 != "")),
-                    ", "
-                  )}
-                  <%= if is_integer(info.as_number) and info.as_number > 0 do %>
-                    <button
-                      type="button"
-                      phx-click="netflow_lookup_asn"
-                      phx-value-asn={info.as_number}
-                      phx-value-rir-hint={asn_rir_hint(info.country_code)}
-                      class={[
-                        "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                        Map.get(@arin_lookup || %{}, :asn) == info.as_number && "text-sr-brand"
-                      ]}
-                    >
-                      AS{info.as_number}
-                    </button>
-                  <% end %>
-                  <%= if is_binary(info.as_name) and info.as_name != "" do %>
-                    <span class="ml-2 text-sr-muted">{info.as_name}</span>
-                  <% end %>
-                </span>
-              </div>
-            <% else %>
-              <div class="mt-1 text-sr-muted">
-                Dest: <span class="text-sr-muted">n/a</span>
-              </div>
-            <% end %>
-          </div>
+          <NetworkInfo.ipinfo_block context={@context} arin_lookup={@arin_lookup || %{}} />
 
           <div>
             <div class="font-semibold">ASN WHOIS / RDAP lookup</div>
             <div class="mt-1 text-sr-muted">
               Click any AS number above to load RIR WHOIS / RDAP details (ARIN, RIPE, APNIC, LACNIC, AFRINIC).
+            </div>
+            <div
+              :if={
+                Map.get(@arin_lookup || %{}, :loading) == true and
+                  is_integer(Map.get(@arin_lookup || %{}, :asn))
+              }
+              class="mt-1 text-sr-muted"
+            >
+              Loading WHOIS / RDAP details for AS{Map.get(@arin_lookup, :asn)}...
             </div>
             <%= if is_binary(Map.get(@arin_lookup || %{}, :error)) and Map.get(@arin_lookup || %{}, :error) != "" do %>
               <div class="mt-1 text-rose-600 dark:text-rose-400">{Map.get(@arin_lookup, :error)}</div>
@@ -339,8 +291,20 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
                   <div class="text-[10px] uppercase tracking-wider text-sr-muted">
                     AS Path ({length(as_path)} hops)
                   </div>
-                  <div class="mt-1 font-mono text-xs text-sr-ink/90 break-all">
-                    {Panel.format_bgp_as_path(as_path)}
+                  <div class="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 font-mono text-xs text-sr-ink/90 break-all">
+                    <%= for {hop, idx} <- Enum.with_index(as_path) do %>
+                      <span :if={idx > 0} class="text-sr-muted">→</span>
+                      <%= if AsnLookup.parse_asn(hop) do %>
+                        <SecurityPanel.asn_lookup_button
+                          asn={hop}
+                          label={to_string(hop)}
+                          arin_lookup={@arin_lookup || %{}}
+                          class=""
+                        />
+                      <% else %>
+                        <span>{hop}</span>
+                      <% end %>
+                    <% end %>
                   </div>
                 </div>
               <% end %>
@@ -369,17 +333,21 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
 
   attr(:side, :string, required: true)
   attr(:geo, :any, default: nil)
+  attr(:arin_lookup, :map, default: %{})
 
   defp netflow_geoip_asn_line(assigns) do
     geo = assigns.geo
+    country_iso2 = if(geo, do: Map.get(geo, :country_iso2) || Map.get(geo, :country_code))
+    asn = if(geo, do: Map.get(geo, :asn) || Map.get(geo, :as_number))
+    as_org = if(geo, do: Map.get(geo, :as_org) || Map.get(geo, :as_name))
 
     assigns =
       assigns
-      |> assign(:country_iso2, if(geo, do: geo.country_iso2))
-      |> assign(:flag, Panel.country_flag_emoji(if(geo, do: geo.country_iso2)))
+      |> assign(:country_iso2, country_iso2)
+      |> assign(:flag, Panel.country_flag_emoji(country_iso2))
       |> assign(:loc, geo_loc_string(geo))
-      |> assign(:asn, geo_asn_string(geo))
-      |> assign(:as_org, if(geo, do: geo.as_org))
+      |> assign(:asn, asn)
+      |> assign(:as_org, as_org)
 
     ~H"""
     <div class="mt-1 text-sr-muted">
@@ -395,9 +363,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
             <span class="ml-2">{@loc}</span>
           <% end %>
 
-          <%= if is_binary(@asn) and @asn != "" do %>
-            <span class="ml-2">{@asn}</span>
-          <% end %>
+          <SecurityPanel.asn_lookup_button
+            asn={@asn}
+            country_code={@country_iso2}
+            arin_lookup={@arin_lookup}
+          />
 
           <%= if is_binary(@as_org) and @as_org != "" do %>
             <span class="ml-2 text-sr-muted">{@as_org}</span>
@@ -422,15 +392,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
     |> case do
       "" -> nil
       s -> s
-    end
-  end
-
-  defp geo_asn_string(nil), do: nil
-
-  defp geo_asn_string(geo) do
-    case geo.asn do
-      n when is_integer(n) and n > 0 -> "AS#{n}"
-      _ -> nil
     end
   end
 end

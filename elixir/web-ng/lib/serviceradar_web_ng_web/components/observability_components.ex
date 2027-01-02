@@ -28,8 +28,8 @@ defmodule ServiceRadarWebNGWeb.ObservabilityComponents do
 
   def observability_chrome(assigns) do
     ~H"""
-    <div class={["space-y-4 font-sans", @class]}>
-      <div class="flex items-start justify-between gap-4">
+    <div class={["contents font-sans", @class]}>
+      <div class="mb-4 flex items-start justify-between gap-4">
         <div class="min-w-0">
           <div class="text-xl font-semibold tracking-tight text-sr-ink">{@title}</div>
           <div class="text-sm leading-relaxed text-sr-muted">{@subtitle}</div>
@@ -44,10 +44,12 @@ defmodule ServiceRadarWebNGWeb.ObservabilityComponents do
         active_pane={@active_pane}
         tab_link_kind={@tab_link_kind}
         tab_paths={@tab_paths}
+        class="mb-4"
       />
       <.camera_relay_subtabs
         :if={@active_pane == "camera-relays"}
         active_subsection={@active_subsection}
+        class="mb-4"
       />
     </div>
     """
@@ -56,10 +58,19 @@ defmodule ServiceRadarWebNGWeb.ObservabilityComponents do
   attr :active_pane, :string, required: true
   attr :tab_link_kind, :string, default: "navigate", values: ~w(navigate patch)
   attr :tab_paths, :map, default: %{}
+  attr :class, :any, default: nil
 
   def observability_tabs(assigns) do
     ~H"""
-    <div class="rounded-xl border border-sr-line bg-sr-surface p-2">
+    <nav
+      id="observability-tabs"
+      aria-label="Observability views"
+      class={[
+        "sticky top-[calc(var(--sr-ops-topbar-offset,var(--sr-ops-topbar-height,4rem))+0.5rem)] z-20",
+        "rounded-xl border border-sr-line bg-sr-surface/95 p-2 shadow-xs backdrop-blur-md",
+        @class
+      ]}
+    >
       <div class="flex flex-wrap gap-2">
         <.query_tab_button
           id="logs"
@@ -145,18 +156,19 @@ defmodule ServiceRadarWebNGWeb.ObservabilityComponents do
           path={~p"/observability/camera-relays"}
         />
       </div>
-    </div>
+    </nav>
     """
   end
 
   attr :active_subsection, :string, default: nil
+  attr :class, :any, default: nil
 
   def camera_relay_subtabs(assigns) do
     active_subsection = normalize_camera_relay_subsection(assigns.active_subsection)
     assigns = assign(assigns, :active_subsection, active_subsection)
 
     ~H"""
-    <div class="rounded-xl border border-sr-line bg-sr-surface p-2">
+    <div class={["rounded-xl border border-sr-line bg-sr-surface p-2", @class]}>
       <div class="flex flex-wrap gap-2">
         <.navigate_tab_button
           id="operations"

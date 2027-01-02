@@ -162,7 +162,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal do
 
               <!-- BGP Information Section -->
               <div class="p-3 rounded-lg border border-sr-line bg-sr-subtle/30 md:col-span-2">
-                <BgpSection.render flow={@flow} />
+                <BgpSection.render flow={@flow} arin_lookup={@arin_lookup || %{}} />
               </div>
 
               <div class="p-3 rounded-lg border border-sr-line bg-sr-subtle/30 md:col-span-2">
