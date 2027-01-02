@@ -38,7 +38,21 @@ defmodule ServiceRadar.Repo.Migrations.AddWasmNcmConfigIngestion do
     execute("""
     ALTER TABLE #{schema}.network_config_captures
       ADD CONSTRAINT network_config_captures_transport_used_check
-        CHECK (transport_used IS NULL OR transport_used IN ('ssh', 'telnet', 'gnmi', 'external_ncm'))
+        CHECK (transport_used IS NULL OR transport_used IN ('ssh', 'telnet', 'gnmi', 'external_ncm')),
+      ADD COLUMN IF NOT EXISTS secrets_masked boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS external_revision_id text
+    """)
+
+    execute("""
+    UPDATE #{schema}.network_config_revisions
+    SET secrets_masked = true
+    WHERE source IN ('opentext-nom', 'wasm:opentext-nom')
+    """)
+
+    execute("""
+    UPDATE #{schema}.network_config_captures
+    SET secrets_masked = true
+    WHERE source IN ('opentext-nom', 'wasm:opentext-nom')
     """)
 
     execute("""
