@@ -3,21 +3,64 @@
 // Licensed under the Apache License, Version 2.0 (the "License").
 // SPDX-License-Identifier: Apache-2.0
 
-//! Thin Rustler ABI over `network-config-downparser` v1/v2/v3. DirtyCpu,
-//! `catch_unwind` per call. Structured v2/v3 payloads travel as JSON strings so
-//! cross-language shapes stay stable and simple.
+//! Parser, diff, and compliance calls run on DirtyCpu with `catch_unwind`.
+//! Structured v2/v3 and AST payloads travel as JSON strings to keep the
+//! cross-language shapes stable. The separate `kill_os_pid` binding lets the
+//! CUE pool terminate a stalled worker without an external kill executable.
 
 #[cfg(panic = "abort")]
 compile_error!("network_config_nif requires panic=unwind to contain native panics");
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::io::{self, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use network_config_downparser::{
-    ComplianceRule, ConfigStanza, InterfaceFact, detect_vendor, diff_configs, diff_stanzas,
-    diff_yang_json as downparser_diff_yang_json, evaluate_compliance, normalize_for_hash, parse,
-    parse_v2, parse_v3, sha256_hex,
+    detect_vendor, diff_configs, diff_stanzas, diff_yang_json as downparser_diff_yang_json,
+    evaluate_compliance, normalize_for_hash, parse, parse_to_ast, parse_v2, parse_v3, sha256_hex,
+    ComplianceRule, ConfigStanza, InterfaceFact, SyntaxFamily, DEFAULT_AST_MAX_BYTES,
 };
 use rustler::{NifMap, NifTaggedEnum};
+use std::str::FromStr;
+
+const MAX_AST_SERIALIZED_JSON_BYTES: usize = DEFAULT_AST_MAX_BYTES * 4;
+
+struct BoundedJsonWriter {
+    buf: Vec<u8>,
+    max_bytes: usize,
+}
+
+impl BoundedJsonWriter {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            max_bytes,
+        }
+    }
+
+    fn into_string(self) -> Result<String, String> {
+        String::from_utf8(self.buf).map_err(|e| e.to_string())
+    }
+}
+
+impl Write for BoundedJsonWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "serialized AST JSON exceeds budget of {} bytes",
+                    self.max_bytes
+                ),
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, NifMap)]
 pub struct NifInterfaceFact {
@@ -39,6 +82,12 @@ pub enum ParseResult {
 #[derive(Clone, Debug, NifTaggedEnum)]
 pub enum JsonResult {
     Ok(String),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, NifTaggedEnum)]
+pub enum NifUnitResult {
+    Ok,
     Error(String),
 }
 
@@ -98,6 +147,25 @@ fn diff_yang_json(from_body: String, to_body: String) -> JsonResult {
         Ok(Ok(json)) => JsonResult::Ok(json),
         Ok(Err(err)) => JsonResult::Error(err),
         Err(_) => JsonResult::Error("diff_yang_json panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn parse_to_ast_json(body: String, syntax_family: String) -> JsonResult {
+    parse_to_ast_json_impl(body, syntax_family)
+}
+
+fn parse_to_ast_json_impl(body: String, syntax_family: String) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let family = SyntaxFamily::from_str(&syntax_family).map_err(|e| e.to_string())?;
+        let out = parse_to_ast(&body, family).map_err(|e| e.to_string())?;
+        let mut writer = BoundedJsonWriter::new(MAX_AST_SERIALIZED_JSON_BYTES);
+        serde_json::to_writer(&mut writer, &out).map_err(|e| e.to_string())?;
+        writer.into_string()
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("network config downparser AST panicked".to_string()),
     }
 }
 
@@ -162,6 +230,27 @@ fn evaluate_compliance_json(body: String, stanzas_json: String, rules_json: Stri
     }
 }
 
+#[rustler::nif]
+fn kill_os_pid(pid: i32) -> NifUnitResult {
+    kill_os_pid_impl(pid)
+}
+
+fn kill_os_pid_impl(pid: i32) -> NifUnitResult {
+    if pid <= 1 || pid == std::process::id() as i32 {
+        return NifUnitResult::Error("refusing to signal invalid pid".to_string());
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    if rc == 0 {
+        return NifUnitResult::Ok;
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::ESRCH) {
+        NifUnitResult::Ok
+    } else {
+        NifUnitResult::Error(err.to_string())
+    }
+}
+
 fn parse_running_config_impl(body: String) -> ParseResult {
     match catch_unwind(AssertUnwindSafe(|| parse(&body))) {
         Ok(facts) => ParseResult::Ok(facts.into_iter().map(NifInterfaceFact::from).collect()),
@@ -175,7 +264,11 @@ rustler::init!("Elixir.ServiceRadar.NetworkConfig.Native");
 
 #[cfg(test)]
 mod tests {
-    use super::parse_running_config_impl;
+    use super::{
+        kill_os_pid_impl, parse_running_config_impl, parse_to_ast_json_impl, JsonResult,
+        NifUnitResult,
+    };
+    use std::process::Command;
 
     #[test]
     fn parse_impl_returns_named_facts() {
@@ -197,5 +290,47 @@ mod tests {
             super::ParseResult::Ok(facts) => assert!(facts.is_empty()),
             other => panic!("expected Ok facts, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_to_ast_json_impl_roundtrips_and_rejects_unknown_family() {
+        match parse_to_ast_json_impl(
+            "hostname leaf01.example.net\n".to_string(),
+            "indent".to_string(),
+        ) {
+            JsonResult::Ok(json) => {
+                let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid json");
+                assert_eq!(parsed["parser_version"], "config_ast_v1");
+                assert_eq!(parsed["syntax_family"], "indent");
+                assert_eq!(parsed["root"]["children"][0]["tag"], "hostname");
+            }
+            other => panic!("expected Ok json, got {other:?}"),
+        }
+
+        match parse_to_ast_json_impl("hostname r1\n".to_string(), "bogus".to_string()) {
+            JsonResult::Error(msg) => assert!(msg.contains("unsupported syntax family")),
+            other => panic!("expected Error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn kill_os_pid_impl_rejects_invalid_pids_and_kills_child() {
+        for bad in [0, -1, 1, std::process::id() as i32] {
+            assert_eq!(
+                kill_os_pid_impl(bad),
+                NifUnitResult::Error("refusing to signal invalid pid".to_string())
+            );
+        }
+
+        let mut child = Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep subprocess");
+        let pid = child.id() as i32;
+        assert_eq!(kill_os_pid_impl(pid), NifUnitResult::Ok);
+        let status = child.wait().expect("wait terminated child");
+        assert!(!status.success());
+        // Already exited process (ESRCH) also returns Ok.
+        assert_eq!(kill_os_pid_impl(pid), NifUnitResult::Ok);
     }
 }

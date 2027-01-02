@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.cisco-nxos",
+  "name": "cisco-nxos-ir",
+  "version": "1.0.0",
+  "description": "Cisco NX-OS indentation AST to #DeviceConfig IR projection, hygiene/CVE rules, and CLI egress renderer.",
+  "vendor_syntax": "cisco_nxos",
+  "syntax_family": "indent",
+  "egress_format": "cli",
+  "entrypoint": "pack.cue"
+}

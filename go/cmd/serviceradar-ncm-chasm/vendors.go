@@ -62,6 +62,7 @@ type vendorProfile struct {
 	Name              string   `json:"name"`
 	DisablePage       string   `json:"disable_page"`
 	ShowRunning       string   `json:"show_running"`
+	ShowRunningAll    string   `json:"show_running_all,omitempty"`
 	ShowStartup       string   `json:"show_startup"`
 	RestoreMode       string   `json:"restore_mode"`
 	EnterConfig       string   `json:"enter_config"`
@@ -108,18 +109,21 @@ func (e *executor) lookupVendorProfile(vendorSyntax string) (vendorProfile, erro
 	return p, nil
 }
 
-func showCommandFor(vendorSyntax string, p vendorProfile, configKind string) (string, error) {
+func showCommandForWithOptions(vendorSyntax string, p vendorProfile, configKind string, captureImplicitDefaults bool) (string, bool, error) {
 	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
 	switch strings.ToLower(strings.TrimSpace(configKind)) {
 	case configKindRunning:
-		return p.ShowRunning, nil
+		if captureImplicitDefaults && p.ShowRunningAll != "" {
+			return p.ShowRunningAll, true, nil
+		}
+		return p.ShowRunning, false, nil
 	case "startup":
 		if !p.SupportsStartup || p.ShowStartup == "" {
-			return "", fmt.Errorf("%w: %s:startup", errUnsupportedConfigKindForVendor, key)
+			return "", false, fmt.Errorf("%w: %s:startup", errUnsupportedConfigKindForVendor, key)
 		}
-		return p.ShowStartup, nil
+		return p.ShowStartup, false, nil
 	default:
-		return "", fmt.Errorf("%w: %s", errUnsupportedConfigKind, configKind)
+		return "", false, fmt.Errorf("%w: %s", errUnsupportedConfigKind, configKind)
 	}
 }
 
@@ -223,10 +227,10 @@ func mutationSessionPrompts(vendorSyntax string, p vendorProfile) sessionPrompts
 	}
 }
 
-func buildBuiltinBackupMachine(vendorSyntax string, p vendorProfile, configKind, promptRegex string, timeoutSeconds int) (*chasm.Machine, error) {
-	showCmd, err := showCommandFor(vendorSyntax, p, configKind)
+func buildBuiltinBackupMachine(vendorSyntax string, p vendorProfile, configKind, promptRegex string, timeoutSeconds int, captureImplicitDefaults bool) (*chasm.Machine, bool, error) {
+	showCmd, includesImplicitDefaults, err := showCommandForWithOptions(vendorSyntax, p, configKind, captureImplicitDefaults)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if promptRegex == "" {
 		promptRegex = p.PromptRegex
@@ -293,7 +297,7 @@ func buildBuiltinBackupMachine(vendorSyntax string, p vendorProfile, configKind,
 				},
 			},
 		},
-	}, nil
+	}, includesImplicitDefaults, nil
 }
 
 func normalizeTimeoutsMs(timeoutSeconds int) (defaultMs, globalMs int) {

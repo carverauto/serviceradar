@@ -31,6 +31,10 @@ defmodule ServiceRadar.Application.Children do
     if repo_enabled?(), do: ServiceRadar.Camera.PtzSession.Supervisor
   end
 
+  def cue_eval_pool_child do
+    ServiceRadar.NetworkConfig.CueEvalPool
+  end
+
   def repo_child do
     if repo_enabled?() do
       ServiceRadar.Repo

@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.juniper-junos-set",
+  "name": "juniper-junos-set-ir",
+  "version": "1.0.0",
+  "description": "Juniper Junos set-syntax AST to #DeviceConfig IR projection, hygiene/CVE rules, and CLI set egress renderer.",
+  "vendor_syntax": "juniper_junos",
+  "syntax_family": "set",
+  "egress_format": "cli",
+  "entrypoint": "pack.cue"
+}

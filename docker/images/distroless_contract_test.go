@@ -45,6 +45,51 @@ type elfInfo struct {
 	rpath   []string
 	runpath []string
 	soname  string
+	machine elf.Machine
+}
+
+var requiredImageBinaries = map[string][]string{
+	"core_elx_image_multiarch": {"usr/local/bin/serviceradar-cue-eval"},
+}
+
+func expectedELFMachine(architecture string) (elf.Machine, bool) {
+	switch architecture {
+	case "amd64":
+		return elf.EM_X86_64, true
+	case "arm64":
+		return elf.EM_AARCH64, true
+	default:
+		return elf.EM_NONE, false
+	}
+}
+
+func verifyRequiredBinaries(name string, cfg configDoc, snap rootfsSnapshot) []string {
+	required, ok := requiredImageBinaries[name]
+	if !ok {
+		return nil
+	}
+	wantMachine, knownArch := expectedELFMachine(cfg.Architecture)
+	var problems []string
+	for _, reqPath := range required {
+		resolved, exists := snap.resolveFile(reqPath)
+		if !exists {
+			problems = append(problems, "required executable /"+reqPath+" is missing from image rootfs")
+			continue
+		}
+		hdr := snap.files[resolved]
+		if hdr.Mode&0o111 == 0 {
+			problems = append(problems, "required executable /"+reqPath+" is not executable (mode="+strconv.FormatInt(hdr.Mode, 8)+")")
+		}
+		info, isELF := snap.elf[resolved]
+		if !isELF {
+			problems = append(problems, "required executable /"+reqPath+" is not an ELF binary")
+			continue
+		}
+		if knownArch && info.machine != wantMachine {
+			problems = append(problems, "required executable /"+reqPath+" has ELF machine "+info.machine.String()+", want "+wantMachine.String()+" for "+cfg.Architecture)
+		}
+	}
+	return problems
 }
 
 type rootfsSnapshot struct {
@@ -290,6 +335,7 @@ func inspectTarELF(t *testing.T, r io.Reader, norm string) (elfInfo, bool) {
 		rpath:   splitLibraryPath(strings.Join(dynamic(elf.DT_RPATH), ":")),
 		runpath: splitLibraryPath(strings.Join(dynamic(elf.DT_RUNPATH), ":")),
 		soname:  strings.Join(dynamic(elf.DT_SONAME), ""),
+		machine: ef.Machine,
 	}, true
 }
 
@@ -437,6 +483,10 @@ func verifyDistrolessIndex(t *testing.T, name, root string) {
 		}
 
 		for _, problem := range runtimeLinkageProblems(cfg, snap) {
+			t.Errorf("%s [%s]: %s", name, plat, problem)
+		}
+
+		for _, problem := range verifyRequiredBinaries(name, cfg, snap) {
 			t.Errorf("%s [%s]: %s", name, plat, problem)
 		}
 	}
@@ -630,6 +680,72 @@ func TestRuntimeLinkageProblems(t *testing.T) {
 			}
 			if !strings.Contains(problems, tc.want) {
 				t.Fatalf("problems = %q, want one containing %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+func TestVerifyRequiredBinaries(t *testing.T) {
+	const binPath = "usr/local/bin/serviceradar-cue-eval"
+
+	tests := []struct {
+		name  string
+		arch  string
+		setup func(rootfsSnapshot)
+		want  string
+	}{
+		{
+			name: "valid amd64 executable",
+			arch: "amd64",
+			setup: func(snap rootfsSnapshot) {
+				snap.files[binPath] = tar.Header{Name: binPath, Typeflag: tar.TypeReg, Mode: 0o755}
+				snap.elf[binPath] = elfInfo{machine: elf.EM_X86_64}
+			},
+		},
+		{
+			name: "valid arm64 executable",
+			arch: "arm64",
+			setup: func(snap rootfsSnapshot) {
+				snap.files[binPath] = tar.Header{Name: binPath, Typeflag: tar.TypeReg, Mode: 0o755}
+				snap.elf[binPath] = elfInfo{machine: elf.EM_AARCH64}
+			},
+		},
+		{
+			name:  "missing binary",
+			arch:  "amd64",
+			setup: func(rootfsSnapshot) {},
+			want:  "is missing",
+		},
+		{
+			name: "non-executable mode",
+			arch: "amd64",
+			setup: func(snap rootfsSnapshot) {
+				snap.files[binPath] = tar.Header{Name: binPath, Typeflag: tar.TypeReg, Mode: 0o644}
+				snap.elf[binPath] = elfInfo{machine: elf.EM_X86_64}
+			},
+			want: "not executable",
+		},
+		{
+			name: "wrong ELF architecture",
+			arch: "arm64",
+			setup: func(snap rootfsSnapshot) {
+				snap.files[binPath] = tar.Header{Name: binPath, Typeflag: tar.TypeReg, Mode: 0o755}
+				snap.elf[binPath] = elfInfo{machine: elf.EM_X86_64}
+			},
+			want: "ELF machine",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := newRootfsSnapshot()
+			tc.setup(snap)
+			problems := strings.Join(verifyRequiredBinaries("core_elx_image_multiarch", configDoc{Architecture: tc.arch}, snap), "\n")
+			if tc.want == "" && problems != "" {
+				t.Fatalf("unexpected problems: %s", problems)
+			}
+			if tc.want != "" && !strings.Contains(problems, tc.want) {
+				t.Fatalf("problems = %q, want substring %q", problems, tc.want)
 			}
 		})
 	}

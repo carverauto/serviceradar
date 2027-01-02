@@ -8,6 +8,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.NetworkConfig.Capture
   alias ServiceRadar.NetworkConfig.Compliance
+  alias ServiceRadar.NetworkConfig.CuePack
   alias ServiceRadar.NetworkConfig.Diff
   alias ServiceRadar.NetworkConfig.Downparser
   alias ServiceRadar.NetworkConfig.GnmiPath
@@ -15,6 +16,27 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Stanza
   alias ServiceRadar.Repo
+
+  @spec resolve_vendor_syntax(String.t() | nil, String.t() | nil) :: String.t()
+  def resolve_vendor_syntax(detected, vendor_hint) do
+    norm_hint =
+      if is_binary(vendor_hint),
+        do: vendor_hint |> String.trim() |> String.downcase()
+
+    cond do
+      is_binary(detected) and detected != "" and detected != "unknown" ->
+        detected
+
+      is_binary(norm_hint) and CuePack.valid_vendor_syntax?(norm_hint) ->
+        norm_hint
+
+      is_binary(detected) and detected != "" ->
+        detected
+
+      true ->
+        "unknown"
+    end
+  end
 
   @spec acquire_device_kind_lock!(String.t(), atom() | String.t()) :: :ok
   def acquire_device_kind_lock!(device_uid, kind) do
@@ -195,6 +217,35 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
     end
   end
 
+  @spec maybe_reconcile_vendor_syntax(Revision.t(), map(), DateTime.t(), map()) ::
+          {:ok, Revision.t()} | {:error, term()}
+  def maybe_reconcile_vendor_syntax(
+        %Revision{vendor_syntax: existing_vendor} = revision,
+        %{vendor_syntax: incoming_vendor} = parsed,
+        verified_at,
+        actor
+      )
+      when (is_nil(existing_vendor) or existing_vendor in ["", "unknown"]) and
+             is_binary(incoming_vendor) and
+             incoming_vendor != "" and incoming_vendor != "unknown" do
+    if CuePack.valid_vendor_syntax?(incoming_vendor) do
+      Revision.reconcile_v2(
+        revision,
+        %{
+          last_verified_at: verified_at,
+          stanza_count: revision.stanza_count,
+          vendor_syntax: incoming_vendor,
+          parser_version: Map.get(parsed, :parser_version) || revision.parser_version
+        },
+        actor: actor
+      )
+    else
+      {:ok, revision}
+    end
+  end
+
+  def maybe_reconcile_vendor_syntax(revision, _parsed, _verified_at, _actor), do: {:ok, revision}
+
   @spec reconcile_stanzas(Revision.t(), String.t(), map(), DateTime.t(), map()) ::
           {:ok, Revision.t(), [Stanza.t()]} | {:error, term()}
   def reconcile_stanzas(%Revision{} = revision, incoming_body, parsed, now, actor) do
@@ -241,7 +292,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
           {:ok,
            %{
              stanzas: out.stanzas,
-             vendor_syntax: out.vendor_syntax,
+             vendor_syntax: resolve_vendor_syntax(out.vendor_syntax, hint),
              parser_version: out.parser_version
            }}
 
@@ -315,6 +366,43 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @spec touch_or_upgrade_verified(Revision.t(), boolean(), DateTime.t(), map()) ::
+          {:ok, Revision.t()} | {:error, term()}
+  def touch_or_upgrade_verified(
+        %Revision{includes_implicit_defaults: false} = rev,
+        true,
+        now,
+        actor
+      ) do
+    Revision.upgrade_implicit_defaults(
+      rev,
+      %{includes_implicit_defaults: true, last_verified_at: now},
+      actor: actor
+    )
+  end
+
+  def touch_or_upgrade_verified(rev, _incoming_defaults?, now, actor) do
+    Revision.touch_verified(rev, %{last_verified_at: now}, actor: actor)
+  end
+
+  @spec maybe_upgrade_implicit_defaults(Revision.t(), boolean(), DateTime.t(), map()) ::
+          {:ok, Revision.t()} | {:error, term()}
+  def maybe_upgrade_implicit_defaults(
+        %Revision{includes_implicit_defaults: false} = rev,
+        true,
+        verified_at,
+        actor
+      ) do
+    Revision.upgrade_implicit_defaults(
+      rev,
+      %{includes_implicit_defaults: true, last_verified_at: verified_at},
+      actor: actor
+    )
+  end
+
+  def maybe_upgrade_implicit_defaults(rev, _incoming_defaults?, _verified_at, _actor),
+    do: {:ok, rev}
 
   @spec record_capture(
           map(),

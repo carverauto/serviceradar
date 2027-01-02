@@ -4225,6 +4225,7 @@ dependencies = [
 name = "network-config-downparser"
 version = "0.2.0"
 dependencies = [
+ "quick-xml 0.43.0",
  "regex",
  "serde",
  "serde_json",
@@ -4235,6 +4236,7 @@ dependencies = [
 name = "network_config_nif"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "network-config-downparser",
  "rustler",
  "serde_json",

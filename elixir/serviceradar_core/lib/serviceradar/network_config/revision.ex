@@ -37,6 +37,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     :yang_models,
     :scope_paths,
     :stanza_count,
+    :includes_implicit_defaults,
     :inserted_at,
     :updated_at
   ]
@@ -60,6 +61,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     define :touch_verified, action: :touch_verified
     define :mark_secrets_masked, action: :mark_secrets_masked
     define :reconcile_v2, action: :reconcile_v2
+    define :upgrade_implicit_defaults, action: :upgrade_implicit_defaults
     define :latest_for_device, action: :latest_for_device, args: [:device_uid]
 
     define :latest_for_device_and_kind,
@@ -95,7 +97,8 @@ defmodule ServiceRadar.NetworkConfig.Revision do
         :external_revision_id,
         :yang_models,
         :scope_paths,
-        :stanza_count
+        :stanza_count,
+        :includes_implicit_defaults
       ]
 
       upsert? true
@@ -114,6 +117,11 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
     update :reconcile_v2 do
       accept [:last_verified_at, :stanza_count, :vendor_syntax, :parser_version]
+    end
+
+    update :upgrade_implicit_defaults do
+      accept [:includes_implicit_defaults, :last_verified_at]
+      validate attribute_equals(:includes_implicit_defaults, true)
     end
 
     read :latest_for_device do
@@ -191,7 +199,13 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     system_bypass()
 
     action_with_permission(
-      [:create, :touch_verified, :mark_secrets_masked, :reconcile_v2],
+      [
+        :create,
+        :touch_verified,
+        :mark_secrets_masked,
+        :reconcile_v2,
+        :upgrade_implicit_defaults
+      ],
       @write_check
     )
 
@@ -298,6 +312,12 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     attribute :stanza_count, :integer do
       allow_nil? false
       default 0
+      public? true
+    end
+
+    attribute :includes_implicit_defaults, :boolean do
+      allow_nil? false
+      default false
       public? true
     end
 

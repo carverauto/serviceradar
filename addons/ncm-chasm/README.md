@@ -93,6 +93,18 @@ In snapshot diffs and stanza paths, `/system/config` identifies the OpenConfig
 origin and `:/system/config` identifies the empty origin. Other origins appear
 as `origin:/system/config`. Use the unified diff to inspect the verbatim text.
 
+## Implicit defaults in scheduled backups
+
+Backup profiles default to `capture_implicit_defaults: false`. When enabled,
+Chasm's built-in running-config backup uses `show_running_all` if the
+[vendor catalog](../../go/cmd/serviceradar-ncm-chasm/vendors.json) defines it.
+Otherwise it uses the usual running command. Startup captures and commands
+in custom state machines are unchanged.
+
+The revision flag `includes_implicit_defaults` records use of the expanded
+command. A later capture with the same content hash can set this flag on
+an existing revision. A subsequent ordinary capture does not clear it.
+
 ## Device overrides and rule selection
 
 On the device's **Configs** page, **Effective Credential Rule** shows the

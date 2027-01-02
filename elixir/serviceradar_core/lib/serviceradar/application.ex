@@ -98,6 +98,10 @@ defmodule ServiceRadar.Application do
         # Which core-elx node hosts each camera relay (:pg scope on every node)
         ServiceRadar.Camera.RelayHosts,
 
+        # Which core-elx nodes host a local CUE evaluator Port worker pool (:pg scope)
+        ServiceRadar.NetworkConfig.CueEvalHosts,
+        Children.cue_eval_pool_child(),
+
         # Which node hosts the coordinator's sync ingestion queue (:pg scope on
         # every node). Any Core replica can enqueue work.
         ServiceRadar.Inventory.SyncIngestorQueue.Directory,

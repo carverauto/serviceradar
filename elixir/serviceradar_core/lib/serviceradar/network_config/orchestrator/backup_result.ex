@@ -36,13 +36,20 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.BackupResult do
         scope_paths: scopes,
         return_id: target.return_id,
         execution_target_id: target.id,
+        includes_implicit_defaults: Map.get(result, "includes_implicit_defaults") == true,
         body: body
       }
 
       ingest_opts =
         Keyword.merge(
           [actor: actor],
-          Keyword.take(opts, [:parser, :projector, :evaluate_compliance?])
+          Keyword.take(opts, [
+            :parser,
+            :projector,
+            :evaluate_compliance?,
+            :evaluate_ir?,
+            :ir_projector
+          ])
         )
 
       case Ingest.submit(attrs, ingest_opts) do

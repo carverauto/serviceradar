@@ -1,0 +1,12 @@
+{
+  "pack_format_version": 1,
+  "pack_kind": "ncm_cue_pack",
+  "id": "io.serviceradar.ncm.openconfig-gnmi",
+  "name": "openconfig-gnmi-ir",
+  "version": "1.0.0",
+  "description": "OpenConfig / IETF YANG gNMI JSON_IETF AST to #DeviceConfig IR projection, hygiene rules, and JSON_IETF egress renderer.",
+  "vendor_syntax": "openconfig_gnmi",
+  "syntax_family": "json_ietf",
+  "egress_format": "json_ietf",
+  "entrypoint": "pack.cue"
+}

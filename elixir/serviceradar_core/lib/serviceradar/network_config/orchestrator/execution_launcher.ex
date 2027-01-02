@@ -12,6 +12,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
   alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadar.NetworkConfig.Diagnostic
   alias ServiceRadar.NetworkConfig.GnmiPath
+  alias ServiceRadar.NetworkConfig.IrProjector
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads
@@ -22,6 +23,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
 
   @valid_kinds [:script, :diagnostic, :backup, :restore]
 
+  @doc """
+  Validate, authorize, split & encrypt secret variables, and atomically create
+  an `NcmExecution` plus its per-device `NcmExecutionTarget` rows.
+
+  For a script without a `script_id`, internal callers can supply `"ir_intent"`
+  in `:metadata`. All targets must share a vendor syntax. The rendered script
+  requires approval and backups before and after execution.
+  """
   @spec launch_execution(map(), [map()], keyword()) ::
           {:ok, NcmExecution.t(), [NcmExecutionTarget.t()]} | {:error, term()}
   def launch_execution(attrs, devices, opts \\ []) when is_map(attrs) and is_list(devices) do
@@ -224,61 +233,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
 
   defp validate_and_resolve(:script, attrs, devices, actor, opts) do
     script_id = Map.get(attrs, :script_id)
-    inputs = Map.get(attrs, :variables) || %{}
-    meta = Map.get(attrs, :metadata) || %{}
+    ir_intent = get_in(attrs, [:metadata, "ir_intent"])
 
-    with :ok <- reject_config_kind_if_present(attrs, :script),
-         :ok <- reject_cross_kind_ids(attrs, :script),
-         true <- is_binary(script_id) and script_id != "",
-         {:ok, %Script{} = script} <- Script.get_by_id(script_id, actor: actor),
-         {:ok, split} <- ChasmCompiler.validate_and_split_variables(script.variables, inputs),
-         {:ok, compiled_scopes} <-
-           GnmiPayloads.compile_script_scope_targets(script, split.variables),
-         requested = Validator.requested_transport_for_exec_kind(script.execution_kind, meta),
-         script_meta = put_compiled_scope_targets(meta, compiled_scopes),
-         {:ok, resolved} <-
-           Validator.resolve_devices_transports(devices, :script, requested, script_meta, opts),
-         cli = Validator.cli_targets(resolved),
-         :ok <- Validator.validate_cli_vendors(cli),
-         :ok <- Validator.validate_script_targets(script, cli) do
-      approval? = script.approval_required or Map.get(attrs, :approval_required, false) == true
-
-      rollback? =
-        case Map.fetch(attrs, :rollback_on_failure) do
-          {:ok, val} when is_boolean(val) -> val
-          _ -> script.rollback_on_failure
-        end
-
-      with :ok <- Validator.validate_script_rollback(rollback?, script, cli) do
-        normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
-
-        {:ok,
-         %{
-           variables: split.variables,
-           secret_variables: split.secret_variables,
-           approval_required?: approval?,
-           rollback_on_failure?: rollback?,
-           compiled_scope_targets: compiled_scopes,
-           metadata: %{
-             "execution_kind" => script.execution_kind,
-             "pre_backup" => script.pre_backup,
-             "post_backup" => script.post_backup,
-             "timeout_seconds" => script.timeout_seconds,
-             "template_snapshot" => %{
-               "name" => script.name,
-               "execution_kind" => script.execution_kind,
-               "cli_template" => script.cli_template,
-               "gnmi_operations" => script.gnmi_operations || [],
-               "variables" => script.variables,
-               "vendor_syntaxes" => normalized_syntaxes,
-               "timeout_seconds" => script.timeout_seconds
-             }
-           }
-         }, resolved}
-      end
+    if is_nil(script_id) and is_map(ir_intent) do
+      validate_ir_intent_script(attrs, ir_intent, devices, actor, opts)
     else
-      false -> {:error, :missing_script_id}
-      {:error, reason} -> {:error, reason}
+      validate_stored_script(script_id, attrs, devices, actor, opts)
     end
   end
 
@@ -340,6 +300,116 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp validate_stored_script(script_id, attrs, devices, actor, opts) do
+    inputs = Map.get(attrs, :variables) || %{}
+    meta = Map.get(attrs, :metadata) || %{}
+
+    with :ok <- reject_config_kind_if_present(attrs, :script),
+         :ok <- reject_cross_kind_ids(attrs, :script),
+         true <- is_binary(script_id) and script_id != "",
+         {:ok, %Script{} = script} <- Script.get_by_id(script_id, actor: actor),
+         {:ok, split} <- ChasmCompiler.validate_and_split_variables(script.variables, inputs),
+         {:ok, compiled_scopes} <-
+           GnmiPayloads.compile_script_scope_targets(script, split.variables),
+         requested = Validator.requested_transport_for_exec_kind(script.execution_kind, meta),
+         script_meta = put_compiled_scope_targets(meta, compiled_scopes),
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :script, requested, script_meta, opts),
+         cli = Validator.cli_targets(resolved),
+         :ok <- Validator.validate_cli_vendors(cli),
+         :ok <- Validator.validate_script_targets(script, cli) do
+      approval? = script.approval_required or Map.get(attrs, :approval_required, false) == true
+
+      rollback? =
+        case Map.fetch(attrs, :rollback_on_failure) do
+          {:ok, val} when is_boolean(val) -> val
+          _ -> script.rollback_on_failure
+        end
+
+      with :ok <- Validator.validate_script_rollback(rollback?, script, cli) do
+        normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
+
+        {:ok,
+         %{
+           variables: split.variables,
+           secret_variables: split.secret_variables,
+           approval_required?: approval?,
+           rollback_on_failure?: rollback?,
+           compiled_scope_targets: compiled_scopes,
+           metadata: %{
+             "execution_kind" => script.execution_kind,
+             "pre_backup" => script.pre_backup,
+             "post_backup" => script.post_backup,
+             "timeout_seconds" => script.timeout_seconds,
+             "template_snapshot" => %{
+               "name" => script.name,
+               "execution_kind" => script.execution_kind,
+               "cli_template" => script.cli_template,
+               "gnmi_operations" => script.gnmi_operations || [],
+               "variables" => script.variables,
+               "vendor_syntaxes" => normalized_syntaxes,
+               "timeout_seconds" => script.timeout_seconds
+             }
+           }
+         }, resolved}
+      end
+    else
+      false -> {:error, :missing_script_id}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp validate_ir_intent_script(attrs, ir_intent, devices, actor, opts) do
+    timeout_seconds = positive_int_or(get_in(attrs, [:metadata, "timeout_seconds"]), 90)
+    rollback? = Map.get(attrs, :rollback_on_failure, false) == true
+
+    with :ok <- validate_ir_intent_approval(attrs),
+         :ok <- reject_config_kind_if_present(attrs, :script),
+         :ok <- reject_cross_kind_ids(attrs, :script),
+         {:ok, resolved} <-
+           Validator.resolve_devices_transports(devices, :script, "ssh", attrs.metadata, opts),
+         :ok <- Validator.validate_cli_vendors(resolved),
+         {:ok, vendor} <- uniform_device_vendor(devices),
+         {:ok, snapshot} <-
+           IrProjector.render_script_snapshot(
+             ir_intent,
+             vendor,
+             timeout_seconds,
+             Keyword.put(opts, :actor, actor)
+           ),
+         :ok <- Validator.validate_script_rollback(rollback?, %Script{pre_backup: true}, resolved) do
+      {:ok,
+       %{
+         variables: %{},
+         secret_variables: %{},
+         approval_required?: true,
+         rollback_on_failure?: rollback?,
+         metadata: %{
+           "execution_kind" => "cli_chasm",
+           "pre_backup" => true,
+           "post_backup" => true,
+           "timeout_seconds" => timeout_seconds,
+           "template_snapshot" => snapshot
+         }
+       }, resolved}
+    end
+  end
+
+  defp validate_ir_intent_approval(%{approval_required: false}),
+    do: {:error, :ir_intent_requires_approval}
+
+  defp validate_ir_intent_approval(_attrs), do: :ok
+
+  defp uniform_device_vendor(devices) do
+    case devices |> Enum.map(& &1.vendor_syntax) |> Enum.uniq() do
+      [vendor] -> {:ok, vendor}
+      _ -> {:error, :mixed_vendor_ir_intent_not_supported}
+    end
+  end
+
+  defp positive_int_or(val, _fallback) when is_integer(val) and val > 0, do: val
+  defp positive_int_or(_val, fallback), do: fallback
 
   defp restore_scope_targets(%Revision{scope_paths: [_ | _] = list}, _origin), do: list
   defp restore_scope_targets(_rev, origin), do: [%{"origin" => origin, "path" => "/"}]

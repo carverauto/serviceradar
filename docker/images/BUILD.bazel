@@ -164,6 +164,13 @@ file_layer_amd64(
     target_path = "usr/local/bin/serviceradar-statfs",
 )
 
+file_layer_amd64(
+    name = "cue_eval_layer_amd64",
+    src = "//go/cmd/serviceradar-cue-eval",
+    target_compatible_with = [],
+    target_path = "usr/local/bin/serviceradar-cue-eval",
+)
+
 # bun (React SSR) and cosign are third-party binaries baked into the web-ng image, so each
 # needs its own arm64 pin. Aliases rather than a select() passed to the macro: both reach
 # file_layer_amd64, which uses `src` as a dict KEY, and a select is unhashable at loading
@@ -265,6 +272,7 @@ declare_elixir_release_container_with_debs_amd64(
     },
     extra_tars = [
         ":core_elx_docs_bundles_layer",
+        ":cue_eval_layer_amd64",
         ":snmp_mib_catalog_full_layer",
         ":sshca_signer_layer_amd64",
         ":statfs_layer_amd64",

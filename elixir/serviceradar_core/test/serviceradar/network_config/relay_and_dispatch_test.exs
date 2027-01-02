@@ -24,6 +24,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
       "vendor_syntax" => "arista_eos",
       "scope_paths" => ["openconfig:/interfaces/interface[name=Ethernet1]/config"],
       "status" => "succeeded",
+      "includes_implicit_defaults" => true,
       "trace_redacted" => "<secret_redacted>",
       "chunk_index" => 0,
       "total_chunks" => 2,
@@ -43,8 +44,21 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
     assert result["body"] == body
     assert result["return_id"] == "ncm-ret-1"
     assert result["scope_paths"] == ["openconfig:/interfaces/interface[name=Ethernet1]/config"]
+    assert result["includes_implicit_defaults"] == true
     assert result["attested_agent_id"] == "agent-01"
     assert result["attested_addon_instance"] == origin.addon_instance
+
+    # Mismatched includes_implicit_defaults across chunks fails closed
+    assert {:pending, mismatch_buf} =
+             RelayConsumer.ingest_chunk(%{}, chunk0, origin: origin, ack_handle: "m0")
+
+    assert {:error, :inconsistent_chunk_metadata, %{}, ["m0", "m1"]} =
+             RelayConsumer.ingest_chunk(
+               mismatch_buf,
+               Map.put(chunk1, "includes_implicit_defaults", false),
+               origin: origin,
+               ack_handle: "m1"
+             )
   end
 
   test "rejects missing SHA-256, mismatched SHA-256, inconsistent chunks, and bad field types" do
@@ -71,6 +85,13 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
     assert {:error, :invalid_field_type, %{}, ["r3"]} =
              RelayConsumer.ingest_chunk(%{}, Map.put(base, "error", 123), ack_handle: "r3")
+
+    assert {:error, :invalid_field_type, %{}, ["r3b"]} =
+             RelayConsumer.ingest_chunk(
+               %{},
+               Map.put(base, "includes_implicit_defaults", "yes"),
+               ack_handle: "r3b"
+             )
 
     assert {:error, :invalid_total_chunks, %{}, ["r4"]} =
              RelayConsumer.ingest_chunk(%{}, Map.put(base, "total_chunks", 2049),
