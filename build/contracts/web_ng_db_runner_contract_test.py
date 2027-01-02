@@ -106,6 +106,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/camera_semantic_search_controller_db_test.exs",
     "test/phoenix/controllers/api/camera_snapshot_controller_db_test.exs",
     "test/phoenix/controllers/api/camera_timeline_controller_db_test.exs",
+    "test/phoenix/controllers/api/admin_agent_controller_test.exs",
     "test/phoenix/controllers/api/cli_auth_policy_controller_test.exs",
     "test/phoenix/controllers/api/cli_session_controller_test.exs",
     "test/phoenix/controllers/api/collector_controller_test.exs",

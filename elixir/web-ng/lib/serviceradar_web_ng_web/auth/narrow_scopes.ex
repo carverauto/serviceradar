@@ -273,6 +273,8 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/admin/edge-sites/[^/]+/nats-leaf-addon$}},
       {"GET", ~r{^/api/admin/agents$}},
       {"GET", ~r{^/api/admin/agents/edge-pipeline-readiness$}},
+      {"POST", ~r{^/api/admin/agents/[^/]+/retire$}},
+      {"DELETE", ~r{^/api/admin/agents/[^/]+$}},
       {"GET", ~r{^/api/admin/version$}}
     ],
     "plugins.manage" => [

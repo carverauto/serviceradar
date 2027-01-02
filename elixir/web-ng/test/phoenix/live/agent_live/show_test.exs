@@ -89,6 +89,53 @@ defmodule ServiceRadarWebNGWeb.AgentLive.ShowTest do
     refute html =~ "Roll Out This Agent"
     refute html =~ "Manage Releases"
     refute html =~ "agent-details-form"
+    refute html =~ "agent-lifecycle-card"
+  end
+
+  test "an edge manager can retire and then permanently delete an agent from the detail page", %{
+    conn: conn
+  } do
+    user = AccountsFixtures.user_fixture(%{role: :admin})
+    unique = System.unique_integer([:positive])
+
+    gateway =
+      gateway_fixture(%{
+        id: "gw-agent-lifecycle-#{unique}",
+        component_id: "component-agent-lifecycle-#{unique}"
+      })
+
+    agent_fixture(gateway, %{uid: "agent-1", name: "Alpha", host: "192.0.2.11"})
+
+    conn = log_in_user(conn, user)
+    {:ok, lv, _html} = live(conn, ~p"/agents/agent-1")
+
+    assert has_element?(lv, "#agent-lifecycle-card")
+    assert has_element?(lv, "#retire-agent-button")
+    refute has_element?(lv, "#delete-agent-button")
+
+    lv |> element("#retire-agent-button") |> render_click()
+    assert has_element?(lv, "#retire-agent-form")
+
+    lv
+    |> form("#retire-agent-form", %{"retire" => %{"reason" => "Replaced host"}})
+    |> render_submit()
+
+    assert has_element?(lv, "#agent-retired-banner", "Replaced host")
+    refute has_element?(lv, "#retire-agent-button")
+    assert has_element?(lv, "#delete-agent-button")
+
+    retired = Ash.get!(Agent, "agent-1", actor: system_actor())
+    assert retired.status == :superseded
+    assert is_nil(retired.superseded_by)
+    assert retired.metadata["retired_reason"] == "Replaced host"
+
+    lv |> element("#delete-agent-button") |> render_click()
+    assert has_element?(lv, "#confirm-delete-agent-button")
+
+    assert {:error, {:live_redirect, %{to: "/agents"}}} =
+             lv |> element("#confirm-delete-agent-button") |> render_click()
+
+    assert {:ok, nil} = Agent.get_by_uid("agent-1", actor: system_actor())
   end
 
   test "an edge manager can set a display name and description from the agent page", %{
