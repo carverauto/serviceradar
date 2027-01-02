@@ -463,7 +463,11 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         assert_receive {:igp_loss, ^proto, "events.ocsf.routing.v1",
                         %{
                           "class_uid" => 4001,
-                          "unmapped" => %{"protocol" => ^proto, "old_state" => ^old_s, "new_state" => ^new_s}
+                          "unmapped" => %{
+                            "protocol" => ^proto,
+                            "old_state" => ^old_s,
+                            "new_state" => ^new_s
+                          }
                         }}
       end
 
@@ -1182,33 +1186,33 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                Queries.bfd_session_timelines(sessions,
                  telemetry_backend: :starrocks,
                  warehouse_query: fn sql ->
-            assert sql =~ "GROUP BY 1, 2, 3, 4, 5"
-            assert sql =~ "$.local_ip"
-            assert sql =~ "'sr:edge-1'"
+                   assert sql =~ "GROUP BY 1, 2, 3, 4, 5"
+                   assert sql =~ "$.local_ip"
+                   assert sql =~ "'sr:edge-1'"
 
-            {:ok,
-             %{
-               rows: [
-                 [
-                   "sr:edge-1",
-                   "default",
-                   "192.0.2.1",
-                   "192.0.2.2",
-                   "Ethernet1/1",
-                   3,
-                   1,
-                   2,
-                   12,
-                   8,
-                   6,
-                   80,
-                   12,
-                   9
-                 ]
-               ]
-             }}
-          end
-        )
+                   {:ok,
+                    %{
+                      rows: [
+                        [
+                          "sr:edge-1",
+                          "default",
+                          "192.0.2.1",
+                          "192.0.2.2",
+                          "Ethernet1/1",
+                          3,
+                          1,
+                          2,
+                          12,
+                          8,
+                          6,
+                          80,
+                          12,
+                          9
+                        ]
+                      ]
+                    }}
+                 end
+               )
 
       assert Map.fetch!(sr_timelines, key_a) == [
                %{period: "1h", up: 3, down: 1, flaps: 2},

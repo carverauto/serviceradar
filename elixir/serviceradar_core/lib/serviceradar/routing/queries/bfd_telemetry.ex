@@ -304,40 +304,44 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     #{where_sql}
     """
 
-    with {:ok, %{rows: rows}} <- Helpers.safe_query(repo, sql, [now | params]) do
-      sessions =
-        Enum.map(rows, fn [dev, vrf, local_ip, remote_ip, if_name] ->
-          %{
-            device_uid: dev,
-            vrf: vrf,
-            local_ip: local_ip,
-            remote_ip: remote_ip,
-            interface_name: if_name
-          }
-        end)
+    case Helpers.safe_query(repo, sql, [now | params]) do
+      {:ok, %{rows: rows}} ->
+        sessions =
+          Enum.map(rows, fn [dev, vrf, local_ip, remote_ip, if_name] ->
+            %{
+              device_uid: dev,
+              vrf: vrf,
+              local_ip: local_ip,
+              remote_ip: remote_ip,
+              interface_name: if_name
+            }
+          end)
 
-      if sessions == [] do
-        {:ok, empty_bfd_periods()}
-      else
-        with {:ok, timelines} <- bfd_session_timelines(sessions, opts) do
-          periods =
-            timelines
-            |> Map.values()
-            |> Enum.reduce(zero_period_counts(), fn periods, acc ->
-              Enum.reduce(periods, acc, fn %{period: p, up: u, down: d, flaps: f}, inner ->
-                Map.update!(inner, p, fn cur ->
-                  %{up: cur.up + u, down: cur.down + d, flaps: cur.flaps + f}
+        if sessions == [] do
+          {:ok, empty_bfd_periods()}
+        else
+          with {:ok, timelines} <- bfd_session_timelines(sessions, opts) do
+            periods =
+              timelines
+              |> Map.values()
+              |> Enum.reduce(zero_period_counts(), fn periods, acc ->
+                Enum.reduce(periods, acc, fn %{period: p, up: u, down: d, flaps: f}, inner ->
+                  Map.update!(inner, p, fn cur ->
+                    %{up: cur.up + u, down: cur.down + d, flaps: cur.flaps + f}
+                  end)
                 end)
               end)
-            end)
-            |> period_counts_to_list()
+              |> period_counts_to_list()
 
-          {:ok, periods}
+            {:ok, periods}
+          end
         end
-      end
-    else
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected_query_result, other}}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_query_result, other}}
     end
   end
 

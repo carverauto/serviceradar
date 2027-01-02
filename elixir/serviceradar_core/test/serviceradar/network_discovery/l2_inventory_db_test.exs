@@ -309,7 +309,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
       assert String.at(entry.id, 14) == "7"
     end
 
-    assert length(Queries.list_arp_entries(%{device_uid: dev, mac_address: "02:00:5e:00:10:01"})) == 1
+    assert length(Queries.list_arp_entries(%{device_uid: dev, mac_address: "02:00:5e:00:10:01"})) ==
+             1
+
     assert length(Queries.list_arp_entries(%{device_uid: dev, mac: "02:00:5e:00:10:01"})) == 2
   end
 
@@ -327,7 +329,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
                  "observed_at" => DateTime.to_iso8601(t1),
                  "complete" => true,
                  "vlans" => [
-                   %{"vlan_id" => 100, "name" => "CORP", "status" => "active", "unique_mac_count" => 5}
+                   %{
+                     "vlan_id" => 100,
+                     "name" => "CORP",
+                     "status" => "active",
+                     "unique_mac_count" => 5
+                   }
                  ]
                }),
                now: t1
@@ -357,7 +364,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
                  "observed_at" => DateTime.to_iso8601(t3),
                  "complete" => true,
                  "vlans" => [
-                   %{"vlan_id" => 100, "name" => "CORP", "status" => "active", "unique_mac_count" => 0}
+                   %{
+                     "vlan_id" => 100,
+                     "name" => "CORP",
+                     "status" => "active",
+                     "unique_mac_count" => 0
+                   }
                  ]
                }),
                now: t3

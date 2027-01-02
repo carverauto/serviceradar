@@ -274,7 +274,10 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
           {if(@flapping_only, do: "Showing Flapping Only", else: "Filter Flapping Sessions")}
         </button>
       </div>
-      <div :if={is_nil(@error)} class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
+      <div
+        :if={is_nil(@error)}
+        class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface"
+      >
         <table class="min-w-full divide-y divide-sr-line text-sm">
           <thead class="bg-sr-surface/70 text-left text-xs uppercase tracking-wider text-sr-muted">
             <tr>

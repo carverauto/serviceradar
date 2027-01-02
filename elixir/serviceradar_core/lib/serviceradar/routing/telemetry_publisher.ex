@@ -73,9 +73,7 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
 
   defp igp_operational?(state), do: state in ["up", "full"]
 
-  defp should_emit_igp_loss_event?(old_state, new_state)
-       when old_state == new_state,
-       do: false
+  defp should_emit_igp_loss_event?(old_state, new_state) when old_state == new_state, do: false
 
   defp should_emit_igp_loss_event?(old_state, new_state) do
     not igp_operational?(new_state) and

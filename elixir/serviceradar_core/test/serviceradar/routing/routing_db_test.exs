@@ -638,10 +638,14 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     # After 2 hours with NO new sample, flaps_1h expires to 0 and is_flapping becomes false
     t_after_1h = DateTime.shift(t0, hour: 2)
 
-    assert {:ok, []} = Queries.list_bfd_sessions(%{device_uid: dev, flapping: true}, now: t_after_1h)
+    assert {:ok, []} =
+             Queries.list_bfd_sessions(%{device_uid: dev, flapping: true}, now: t_after_1h)
 
     assert {:ok, summary_after_1h} =
-             Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_1h, telemetry_backend: :cnpg)
+             Queries.bfd_health_summary(%{device_uid: dev},
+               now: t_after_1h,
+               telemetry_backend: :cnpg
+             )
 
     assert summary_after_1h.totals.flapping == 0
     assert summary_after_1h.totals.flaps_1h == 0
@@ -651,7 +655,10 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     t_after_24h = DateTime.shift(t0, hour: 25)
 
     assert {:ok, summary_after_24h} =
-             Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_24h, telemetry_backend: :cnpg)
+             Queries.bfd_health_summary(%{device_uid: dev},
+               now: t_after_24h,
+               telemetry_backend: :cnpg
+             )
 
     assert summary_after_24h.totals.flaps_1h == 0
     assert summary_after_24h.totals.flaps_24h == 0
