@@ -523,15 +523,20 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
     refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, viewer_actor)
   end
 
-  # Ash filters forbidden reads to zero rows, so check which records survive the policy.
+  # Ash can deny a read outright or restrict the rows through a policy filter.
   defp visible_snapshots(snapshot, action, args, actor) do
     query = Ash.Query.for_read(DeviceIrSnapshot, action, args, actor: actor)
-    {:ok, true, authorized} = Ash.can(query, actor, alter_source?: true, run_queries?: false)
 
-    {:ok, visible} =
-      Runtime.filter_matches(ServiceRadar.NetworkConfig, [snapshot], authorized.filter)
+    case Ash.can(query, actor, alter_source?: true, run_queries?: false) do
+      {:ok, false} ->
+        []
 
-    visible
+      {:ok, true, authorized} ->
+        {:ok, visible} =
+          Runtime.filter_matches(ServiceRadar.NetworkConfig, [snapshot], authorized.filter)
+
+        visible
+    end
   end
 
   test "bounds Junos brace-to-set conversion on large bracketed lists and enforces node limits" do
