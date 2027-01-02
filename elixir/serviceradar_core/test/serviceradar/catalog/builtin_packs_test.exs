@@ -257,7 +257,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
       low_battery_rule =
         Enum.find(tryfi_pack.rules, &(&1.normalized["name"] == "tryfi_collar_low_battery"))
 
-      assert low_battery_rule != nil
+      assert low_battery_rule
       low_battery_match = %{match: low_battery_rule.normalized["match"]}
 
       for status <- ["degraded", "down"] do
