@@ -5,7 +5,7 @@
   },
   "bucket_seconds": 60,
   "cooldown_seconds": 300,
-  "description": "Opens a warning alert when the lowest per-PBX online Asterisk ARI endpoint count drops below min_endpoints_online.",
+  "description": "Opens a warning alert when the lowest per-PBX online Asterisk ARI endpoint count drops below min_endpoints_online, including zero online endpoints.",
   "event": {
     "log_name": "alert.asterisk_pbx_monitoring.asterisk_ari_endpoints_degraded",
     "message": "Asterisk ARI online endpoints fell below minimum"
@@ -19,7 +19,10 @@
   "match": {
     "attribute_equals": {
       "check_slug": "asterisk-ari-endpoint-availability",
-      "to_status": "degraded"
+      "to_status": [
+        "degraded",
+        "down"
+      ]
     },
     "recovery": {
       "attribute_equals": {

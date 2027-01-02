@@ -106,7 +106,7 @@
     "artifact": "renderer.js",
     "trust": "trusted",
     "entrypoint": "mountDashboard",
-    "sha256": "97992edacd7cae1657fe1e1fef9cdae664b59d9d494b392861c24330fe9b1892"
+    "sha256": "35231e5885e1845468dafac5f6f47642b065cb152bc9575141c078f7030a0d45"
   },
   "schema_version": 1
 }

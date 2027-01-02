@@ -107,6 +107,18 @@ export function formatMs(value) {
   return num >= 100 ? `${num.toFixed(0)} ms` : `${num.toFixed(1)} ms`
 }
 
+const MONITORED_FRAME_IDS = Object.freeze([
+  "probe_health",
+  "sip_rtt",
+  "ari_endpoints",
+  "ari_endpoints_total",
+])
+
+function isSupportedCheck(row) {
+  const check = extractTags(row).check || ""
+  return CHECK_MODES.includes(check)
+}
+
 function matchesFilter(row, hostFilter, checkFilter) {
   const host = extractHost(row)
   const tags = extractTags(row)
@@ -114,6 +126,57 @@ function matchesFilter(row, hostFilter, checkFilter) {
   if (hostFilter && hostFilter !== "all" && host !== hostFilter) return false
   if (checkFilter && checkFilter !== "all" && check !== checkFilter) return false
   return true
+}
+
+function matchesProbeFilter(row, hostFilter, checkFilter) {
+  if (!isSupportedCheck(row)) return false
+  return matchesFilter(row, hostFilter, checkFilter)
+}
+
+export function summarizeFrameHealth(framesById = {}) {
+  const staleFrames = []
+  const errorFrames = []
+
+  for (const id of MONITORED_FRAME_IDS) {
+    const frame = framesById?.[id]
+    if (!frame || typeof frame !== "object") continue
+    const rows = Array.isArray(frame.results)
+      ? frame.results
+      : Array.isArray(frame.rows)
+        ? frame.rows
+        : []
+    const hasRows = rows.length > 0 || (typeof frame.row_count === "number" && frame.row_count > 0)
+    const isError = frame.status === "error"
+    const isStale = frame.stale === true
+    if (!isError && !isStale) continue
+
+    const reason =
+      (typeof frame.error === "string" && frame.error.trim()) ||
+      (typeof frame.stale_reason === "string" && frame.stale_reason.trim()) ||
+      (isStale ? "frame_refresh_failed" : "query_failed")
+
+    const entry = {
+      id,
+      reason,
+      refreshedAt: typeof frame.refreshed_at === "string" ? frame.refreshed_at : null,
+      checkedAt: typeof frame.checked_at === "string" ? frame.checked_at : null,
+      hasRows,
+    }
+
+    if (isStale || (isError && hasRows)) {
+      staleFrames.push(entry)
+    } else {
+      errorFrames.push(entry)
+    }
+  }
+
+  return {
+    staleFrames,
+    errorFrames,
+    hasStale: staleFrames.length > 0,
+    hasErrors: errorFrames.length > 0,
+    hasIssue: staleFrames.length > 0 || errorFrames.length > 0,
+  }
 }
 
 function latestByKey(rows, keyFn) {
@@ -139,14 +202,16 @@ export function summarizeAsteriskTelemetry({
   warnMs = 150,
   critMs = 500,
 }) {
-  const allRows = [...probeRows, ...rttRows, ...onlineRows, ...totalRows]
+  const supportedProbeRows = probeRows.filter(isSupportedCheck)
+  const supportedRttRows = rttRows.filter(isSupportedCheck)
+  const allRows = [...supportedProbeRows, ...supportedRttRows, ...onlineRows, ...totalRows]
   const hostSet = new Set(allRows.map(extractHost).filter(Boolean))
   if (hostFilter && hostFilter !== "all") hostSet.add(hostFilter)
   const hostOptions = Array.from(hostSet).sort()
   const checkOptions = CHECK_MODES
 
-  const fProbe = probeRows.filter((r) => matchesFilter(r, hostFilter, checkFilter))
-  const fRtt = rttRows.filter((r) => matchesFilter(r, hostFilter, checkFilter))
+  const fProbe = supportedProbeRows.filter((r) => matchesProbeFilter(r, hostFilter, checkFilter))
+  const fRtt = supportedRttRows.filter((r) => matchesProbeFilter(r, hostFilter, checkFilter))
   const fOnline = onlineRows.filter((r) => matchesFilter(r, hostFilter, "all"))
   const fTotal = totalRows.filter((r) => matchesFilter(r, hostFilter, "all"))
 
@@ -203,18 +268,6 @@ export function summarizeAsteriskTelemetry({
       ? latestTotal.reduce((sum, r) => sum + (toNumber(r.value, 0) || 0), 0)
       : null
 
-  // Check mode health summary
-  const modeStatus = CHECK_MODES.map((mode) => {
-    const modeProbes = latestProbes.filter((r) => extractTags(r).check === mode)
-    const up = modeProbes.filter((r) => (toNumber(r.value, 0) || 0) >= 1).length
-    const total = modeProbes.length
-    let state = "idle"
-    if (total > 0) {
-      state = up === total ? "up" : up === 0 ? "down" : "degraded"
-    }
-    return {mode, up, total, state}
-  })
-
   // Detailed probe status table rows
   const probeKeys = new Set([
     ...latestProbes.map((r) => `${rowHostKey(r)}|${extractTags(r).check || "unknown"}`),
@@ -267,7 +320,6 @@ export function summarizeAsteriskTelemetry({
     avgRtt,
     endpointsOnline,
     endpointsTotal,
-    modeStatus,
     rttPoints,
     tableRows,
   }

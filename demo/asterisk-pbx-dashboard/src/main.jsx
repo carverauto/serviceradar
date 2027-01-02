@@ -5,7 +5,6 @@ import {
   useDashboardSettings,
   useDashboardSrql,
   useDashboardTheme,
-  useFrameRows,
   useFrameRowsFromFrame,
 } from "@carverauto/serviceradar-dashboard-sdk/react"
 
@@ -17,6 +16,7 @@ import {
   formatTimestamp,
   parseEffectiveFilters,
   summarizeAsteriskTelemetry,
+  summarizeFrameHealth,
   toNumber,
 } from "./asterisk.js"
 
@@ -34,7 +34,8 @@ function palette(dark) {
       crit: "#ef4444",
       accent: "#38bdf8",
       accentSoft: "rgba(56, 189, 248, 0.14)",
-      pillBg: "#1e293b",
+      warnBg: "rgba(245, 158, 11, 0.12)",
+      critBg: "rgba(239, 68, 68, 0.12)",
       tableHover: "rgba(148, 163, 184, 0.06)",
     }
   }
@@ -50,7 +51,8 @@ function palette(dark) {
     crit: "#dc2626",
     accent: "#0284c7",
     accentSoft: "rgba(2, 132, 199, 0.12)",
-    pillBg: "#e2e8f0",
+    warnBg: "rgba(217, 119, 6, 0.10)",
+    critBg: "rgba(220, 38, 38, 0.08)",
     tableHover: "rgba(15, 23, 42, 0.03)",
   }
 }
@@ -62,7 +64,7 @@ function statusColor(colors, state) {
   return colors.muted
 }
 
-function SipRttChart({points, warnMs, critMs, colors}) {
+function SipRttChart({points, warnMs, critMs, colors, frameError}) {
   const width = 760
   const height = 210
   const geom = useMemo(
@@ -73,18 +75,24 @@ function SipRttChart({points, warnMs, critMs, colors}) {
   if (geom.empty) {
     return (
       <div
+        role={frameError ? "alert" : undefined}
         style={{
           height: 180,
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          color: colors.muted,
+          textAlign: "center",
+          padding: "0 16px",
+          color: frameError ? colors.crit : colors.muted,
+          background: frameError ? colors.critBg : "transparent",
           fontSize: 13,
-          border: `1px dashed ${colors.border}`,
+          border: `1px dashed ${frameError ? colors.crit : colors.border}`,
           borderRadius: 8,
         }}
       >
-        No SIP RTT samples match the active filter and time range.
+        {frameError
+          ? `SIP RTT telemetry unavailable (frame ${frameError.id}: ${frameError.reason}).`
+          : "No SIP RTT samples match the active filter and time range."}
       </div>
     )
   }
@@ -183,10 +191,26 @@ export function Dashboard() {
 
   const probeFrame = useDashboardFrame("probe_health")
   const rttFrame = useDashboardFrame("sip_rtt")
+  const onlineFrame = useDashboardFrame("ari_endpoints")
+  const totalFrame = useDashboardFrame("ari_endpoints_total")
   const probeRows = useFrameRowsFromFrame(probeFrame, {decode: "auto"}) || []
   const rttRows = useFrameRowsFromFrame(rttFrame, {decode: "auto"}) || []
-  const onlineRows = useFrameRows("ari_endpoints", {decode: "auto"}) || []
-  const totalRows = useFrameRows("ari_endpoints_total", {decode: "auto"}) || []
+  const onlineRows = useFrameRowsFromFrame(onlineFrame, {decode: "auto"}) || []
+  const totalRows = useFrameRowsFromFrame(totalFrame, {decode: "auto"}) || []
+
+  const frameHealth = useMemo(
+    () =>
+      summarizeFrameHealth({
+        probe_health: probeFrame,
+        sip_rtt: rttFrame,
+        ari_endpoints: onlineFrame,
+        ari_endpoints_total: totalFrame,
+      }),
+    [probeFrame, rttFrame, onlineFrame, totalFrame],
+  )
+
+  const probeFrameError = frameHealth.errorFrames.find((f) => f.id === "probe_health") || null
+  const rttFrameError = frameHealth.errorFrames.find((f) => f.id === "sip_rtt") || null
 
   const {timeRange, hostFilter, checkFilter} = useMemo(
     () => parseEffectiveFilters(probeFrame?.query || rttFrame?.query || ""),
@@ -345,6 +369,47 @@ export function Dashboard() {
         </div>
       </header>
 
+      {frameHealth.hasStale && (
+        <div
+          role="alert"
+          style={{
+            background: colors.warnBg,
+            border: `1px solid ${colors.warn}`,
+            borderRadius: 8,
+            padding: "10px 14px",
+            fontSize: 12,
+            color: colors.text,
+          }}
+        >
+          <strong style={{color: colors.warn}}>Stale telemetry:</strong>{" "}
+          Refresh failed for{" "}
+          {frameHealth.staleFrames
+            .map((f) => {
+              const asOf = f.refreshedAt ? ` (last refreshed ${formatTimestamp(f.refreshedAt)})` : ""
+              return `${f.id}: ${f.reason}${asOf}`
+            })
+            .join("; ")}
+          . Displaying retained rows from the previous successful query.
+        </div>
+      )}
+
+      {frameHealth.hasErrors && (
+        <div
+          role="alert"
+          style={{
+            background: colors.critBg,
+            border: `1px solid ${colors.crit}`,
+            borderRadius: 8,
+            padding: "10px 14px",
+            fontSize: 12,
+            color: colors.text,
+          }}
+        >
+          <strong style={{color: colors.crit}}>Telemetry query failed:</strong>{" "}
+          {frameHealth.errorFrames.map((f) => `${f.id}: ${f.reason}`).join("; ")}.
+        </div>
+      )}
+
       <section
         style={{
           display: "grid",
@@ -405,36 +470,6 @@ export function Dashboard() {
             <span style={{fontSize: 12, color: colors.muted}}>registered</span>
           </div>
         </div>
-
-        <div style={cardStyle}>
-          <div style={{fontSize: 11, color: colors.muted, textTransform: "uppercase", letterSpacing: 0.5}}>
-            Active Check Modes
-          </div>
-          <div style={{display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10}}>
-            {summary.modeStatus.map((item) => {
-              const dot = statusColor(colors, item.state)
-              return (
-                <span
-                  key={item.mode}
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 5,
-                    background: colors.pillBg,
-                    padding: "3px 8px",
-                    borderRadius: 999,
-                    fontSize: 11,
-                    fontWeight: 500,
-                  }}
-                >
-                  <span style={{width: 7, height: 7, borderRadius: "50%", background: dot}} />
-                  {item.mode}
-                  {item.total > 0 ? ` (${item.up}/${item.total})` : ""}
-                </span>
-              )
-            })}
-          </div>
-        </div>
       </section>
 
       <section style={cardStyle}>
@@ -444,7 +479,13 @@ export function Dashboard() {
             warn {warnMs} ms | crit {critMs} ms | window {timeRange}
           </span>
         </div>
-        <SipRttChart points={summary.rttPoints} warnMs={warnMs} critMs={critMs} colors={colors} />
+        <SipRttChart
+          points={summary.rttPoints}
+          warnMs={warnMs}
+          critMs={critMs}
+          colors={colors}
+          frameError={rttFrameError}
+        />
       </section>
 
       <section style={cardStyle}>
@@ -455,16 +496,20 @@ export function Dashboard() {
 
         {summary.tableRows.length === 0 ? (
           <div
+            role={probeFrameError ? "alert" : undefined}
             style={{
               padding: "28px 12px",
               textAlign: "center",
-              color: colors.muted,
+              color: probeFrameError ? colors.crit : colors.muted,
+              background: probeFrameError ? colors.critBg : "transparent",
               fontSize: 13,
-              border: `1px dashed ${colors.border}`,
+              border: `1px dashed ${probeFrameError ? colors.crit : colors.border}`,
               borderRadius: 8,
             }}
           >
-            No Asterisk PBX probe telemetry received yet. Ensure the asterisk Wasm plugin (0.1.0+) is assigned and publishing metrics.
+            {probeFrameError
+              ? `Asterisk PBX probe telemetry unavailable (frame ${probeFrameError.id}: ${probeFrameError.reason}).`
+              : "No Asterisk PBX probe telemetry received yet. Ensure the asterisk Wasm plugin (0.1.0+) is assigned and publishing metrics."}
           </div>
         ) : (
           <div style={{overflowX: "auto"}}>
