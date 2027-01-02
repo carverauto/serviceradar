@@ -93,30 +93,59 @@ func (e *DiscoveryEngine) updateCDPLinkFromPDU(link *TopologyLink, oidSuffix str
 
 // updateCDPDeviceID updates the neighbor system name and chassis ID
 func (*DiscoveryEngine) updateCDPDeviceID(link *TopologyLink, pdu gosnmp.SnmpPDU) {
-	if pdu.Type == gosnmp.OctetString {
-		link.NeighborSystemName = string(pdu.Value.([]byte))
-		// Use as chassis ID if not set
-		if link.NeighborChassisID == "" {
-			link.NeighborChassisID = link.NeighborSystemName
-		}
+	if pdu.Type != gosnmp.OctetString {
+		return
+	}
+
+	raw, ok := pdu.Value.([]byte)
+	if !ok {
+		return
+	}
+
+	deviceID := formatCDPOctetString(raw)
+	if deviceID == "" {
+		return
+	}
+
+	link.NeighborSystemName = deviceID
+	// Use as chassis ID if not set
+	if link.NeighborChassisID == "" {
+		link.NeighborChassisID = deviceID
 	}
 }
 
 // updateCDPDevicePort updates the neighbor port ID and description
 func (*DiscoveryEngine) updateCDPDevicePort(link *TopologyLink, pdu gosnmp.SnmpPDU) {
-	if pdu.Type == gosnmp.OctetString {
-		port := string(pdu.Value.([]byte))
-		link.NeighborPortID = port
-		link.NeighborPortDescr = port
+	if pdu.Type != gosnmp.OctetString {
+		return
 	}
+
+	raw, ok := pdu.Value.([]byte)
+	if !ok {
+		return
+	}
+
+	port := formatCDPOctetString(raw)
+	if port == "" {
+		return
+	}
+
+	link.NeighborPortID = port
+	link.NeighborPortDescr = port
 }
 
 // updateCDPDeviceAddress updates the neighbor management address
 func (e *DiscoveryEngine) updateCDPDeviceAddress(link *TopologyLink, pdu gosnmp.SnmpPDU) {
-	if pdu.Type == gosnmp.OctetString {
-		bytes := pdu.Value.([]byte)
-		link.NeighborMgmtAddr = e.extractCDPIPAddress(bytes)
+	if pdu.Type != gosnmp.OctetString {
+		return
 	}
+
+	raw, ok := pdu.Value.([]byte)
+	if !ok {
+		return
+	}
+
+	link.NeighborMgmtAddr = e.extractCDPIPAddress(raw)
 }
 
 // extractCDPIPAddress extracts an IP address from CDP address bytes
@@ -176,5 +205,3 @@ func (e *DiscoveryEngine) queryCDP(client *gosnmp.GoSNMP, targetIP string, job *
 
 	return e.finalizeCDPLinks(linkMap, job)
 }
-
-// formatMACAddress formats a byte array as a MAC address string
