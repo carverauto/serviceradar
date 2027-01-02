@@ -92,6 +92,12 @@ WASM_BUILD_TARGETS = [
         "main_go": "//go/cmd/wasm-plugins/http-synthetic-journey:main.go",
         "tags": [],
     },
+    {
+        "name": "asterisk",
+        "srcs": ["//go/cmd/wasm-plugins/asterisk:srcs"],
+        "main_go": "//go/cmd/wasm-plugins/asterisk:main.go",
+        "tags": [],
+    },
 ]
 
 WASM_PLUGIN_BUNDLES = [
@@ -348,6 +354,17 @@ WASM_PLUGIN_BUNDLES = [
             ("plugin.yaml", "//go/cmd/wasm-plugins/http-synthetic-journey:plugin.yaml"),
             ("plugin.wasm", ":http_synthetic_journey_wasm"),
             ("config.schema.json", "//go/cmd/wasm-plugins/http-synthetic-journey:config.schema.json"),
+        ],
+    },
+    {
+        "name": "asterisk_bundle",
+        "plugin_id": "asterisk",
+        "repository_name": "wasm-plugin-asterisk",
+        "wasm_target": ":asterisk_wasm",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/asterisk:plugin.yaml"),
+            ("plugin.wasm", ":asterisk_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/asterisk:config.schema.json"),
         ],
     },
 ]

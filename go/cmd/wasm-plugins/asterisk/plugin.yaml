@@ -1,0 +1,37 @@
+id: asterisk
+name: Asterisk Monitor
+version: 0.1.0
+description: Monitors Asterisk PBX signaling (SIP-WSS, SIP-TCP) and optional ARI/Prometheus endpoints
+entrypoint: run_check
+runtime: wasi-preview1
+outputs: serviceradar.plugin_result.v1
+capabilities:
+  - get_config
+  - log
+  - submit_result
+  - emit_telemetry
+  - http_request
+  - tcp_connect
+  - tcp_read
+  - tcp_write
+  - tcp_close
+  - websocket_connect
+  - websocket_send
+  - websocket_recv
+  - websocket_close
+permissions:
+  allowed_domains:
+    - "*"
+  allowed_networks:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+    - "100.64.0.0/10"
+  allowed_ports:
+    - 5060
+    - 8088
+    - 8089
+resources:
+  requested_memory_mb: 64
+  requested_cpu_ms: 8000
+  max_open_connections: 4

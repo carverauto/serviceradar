@@ -145,6 +145,7 @@ wasm_binary(
 go_test(
     name = "plugin_runtime_test",
     srcs = [
+        "asterisk_runtime_test.go",
         "awx_runtime_test.go",
         "axis_camera_ptz_runtime_test.go",
         "camera_stream_runtime_test.go",
@@ -159,6 +160,7 @@ go_test(
         "wasm_runtime_host_test.go",
     ],
     data = [
+        ":asterisk_wasm",
         ":awx_wasm",
         ":axis_camera_wasm",
         ":declarative_check_runner_wasm",
@@ -172,6 +174,7 @@ go_test(
     ],
     deps = [
         "//proto/metric/v1:metricpb",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_tetratelabs_wazero//:wazero",
         "@com_github_tetratelabs_wazero//api",
         "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",

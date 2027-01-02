@@ -4,6 +4,7 @@ defmodule ServiceRadar.Plugins.ConfigSchema do
   """
 
   alias ServiceRadar.Plugins.MapUtils
+  alias ServiceRadar.Plugins.SecretRefs
 
   @allowed_formats ~w(uri email password)
   @allowed_root_keys ~w($schema $defs type title description properties required additionalProperties)
@@ -115,16 +116,25 @@ defmodule ServiceRadar.Plugins.ConfigSchema do
 
   @spec validate_params(map(), map()) :: :ok | {:error, [String.t()]}
   def validate_params(schema, params) when is_map(schema) and is_map(params) do
-    schema = schema |> stringify_keys() |> assignment_schema()
+    raw_schema = stringify_keys(schema)
+    schema = assignment_schema(raw_schema)
 
     if map_size(schema) == 0 do
       :ok
     else
       resolved = schema |> validation_schema() |> ExJsonSchema.Schema.resolve()
 
-      case ExJsonSchema.Validator.validate(resolved, params) do
-        :ok -> :ok
-        {:error, errors} -> {:error, Enum.map(errors, &format_error/1)}
+      schema_errors =
+        case ExJsonSchema.Validator.validate(resolved, params) do
+          :ok -> []
+          {:error, errors} -> Enum.map(errors, &format_error/1)
+        end
+
+      hidden_secret_errors = SecretRefs.hidden_runtime_secret_errors(raw_schema, params)
+
+      case schema_errors ++ hidden_secret_errors do
+        [] -> :ok
+        errors -> {:error, errors}
       end
     end
   end

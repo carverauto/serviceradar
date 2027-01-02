@@ -7,6 +7,7 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.ConfigSchema
+  alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.SecretRefs
@@ -100,7 +101,7 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
 
   defp validate_params(schema, params, policy_envelope?)
        when is_map(schema) and map_size(schema) > 0 do
-    case ConfigSchema.validate_params(schema, operator_params(params, policy_envelope?)) do
+    case ConfigSchema.validate_params(schema, operator_params(schema, params, policy_envelope?)) do
       :ok -> :ok
       {:error, errors} -> {:error, {:invalid_params, errors}}
     end
@@ -108,23 +109,30 @@ defmodule ServiceRadar.Plugins.Validations.AssignmentParams do
 
   defp validate_params(_schema, _params, _policy_envelope?), do: :ok
 
-  # A package `config_schema` is the operator-facing contract. A policy-owned
-  # assignment carries no operator keys at the top level -- they live under
-  # "template", inside the platform-owned `serviceradar.plugin_inputs.v1`
-  # envelope. Those envelope keys were already validated by
-  # `validate_batch_params/1` against `PluginInputs`' own closed schema earlier
-  # in the same `with`; running them through `config_schema` as well makes every
-  # package that sets `additionalProperties: false` reject its own materialized
-  # assignment. That is how proxmox-inventory became unmaterializable
-  # (go/cmd/wasm-plugins/proxmox/config.schema.json).
-  #
-  # This is a subset restriction, not a skip. `PluginInputs` closes its own
-  # schema, so anything left after dropping the envelope keys is still handed to
-  # `config_schema` and still validated strictly.
-  defp operator_params(params, true) when is_map(params),
-    do: Map.drop(params, PluginInputs.envelope_keys())
+  defp operator_params(schema, params, true) when is_map(params) do
+    properties =
+      schema
+      |> MapUtils.stringify_keys_or_empty()
+      |> Map.get("properties")
 
-  defp operator_params(params, _policy_envelope?), do: params
+    params = MapUtils.stringify_keys_or_empty(params)
+    template = Map.get(params, "template")
+
+    template_params =
+      if is_map(template) and is_map(properties) do
+        template
+        |> MapUtils.stringify_keys_or_empty()
+        |> Map.take(Map.keys(properties))
+      else
+        %{}
+      end
+
+    params
+    |> Map.drop(PluginInputs.envelope_keys())
+    |> Map.merge(template_params)
+  end
+
+  defp operator_params(_schema, params, _policy_envelope?), do: params
 
   # Both halves are required.
   #

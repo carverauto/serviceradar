@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Plugins.SecretRefsTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadar.Plugins.SecretRefs
 
   @schema %{
@@ -280,6 +281,60 @@ defmodule ServiceRadar.Plugins.SecretRefsTest do
         )
 
       assert stored["api_key_secret_ref"] == ref
+    end
+  end
+
+  describe "hidden runtime secret fields" do
+    @runtime_secret_schema %{
+      "type" => "object",
+      "properties" => %{
+        "host" => %{"type" => "string"},
+        "password_secret_ref" => %{"type" => "string", "secretRef" => true},
+        "password" => %{"type" => "string", "x-serviceradar-ui-hidden" => true},
+        "ari_password_secret_ref" => %{"type" => "string", "secretRef" => true},
+        "ari_password" => %{"type" => "string", "x-serviceradar-ui-hidden" => true}
+      }
+    }
+
+    test "validate_secret_linkage rejects plaintext hidden runtime fields directly and in templates" do
+      assert {:error, errors} =
+               SecretRefs.validate_secret_linkage(@runtime_secret_schema, %{
+                 "host" => "pbx01.example.com",
+                 "password" => Base.encode16(:crypto.strong_rand_bytes(8))
+               })
+
+      assert Enum.any?(errors, &(&1 =~ "password must not be set directly"))
+
+      assert {:error, template_errors} =
+               SecretRefs.validate_secret_linkage(
+                 @runtime_secret_schema,
+                 plugin_inputs_payload(%{
+                   "host" => "pbx01.example.com",
+                   "ari_password" => Base.encode16(:crypto.strong_rand_bytes(8))
+                 })
+               )
+
+      assert Enum.any?(template_errors, &(&1 =~ "template.ari_password must not be set directly"))
+    end
+
+    test "asterisk schema rejects prepare_params_for_storage local secretref output" do
+      asterisk_schema =
+        "../../../../../go/cmd/wasm-plugins/asterisk/config.schema.json"
+        |> Path.expand(__DIR__)
+        |> File.read!()
+        |> Jason.decode!()
+
+      stored =
+        SecretRefs.prepare_params_for_storage(asterisk_schema, %{
+          "host" => "pbx01.example.com",
+          "password_secret_ref" => Base.encode16(:crypto.strong_rand_bytes(8))
+        })
+
+      assert String.starts_with?(stored["password_secret_ref"], "secretref:")
+      public = SecretRefs.public_params(stored)
+      refute Map.has_key?(public, "_secret_material")
+      assert {:error, errors} = ConfigSchema.validate_params(asterisk_schema, public)
+      assert Enum.any?(errors, &String.contains?(&1, "password_secret_ref"))
     end
   end
 end

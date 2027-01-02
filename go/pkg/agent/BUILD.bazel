@@ -275,6 +275,7 @@ go_test(
         "//addons/workload-identity:workload_identity_systemd_unit",
         "//build/packaging/agent:systemd/50-serviceradar-shared-runtime.conf",
         "//build/packaging/agent:systemd/serviceradar-agent.service",
+        "//go/cmd/wasm-plugins/asterisk:plugin.yaml",
         "//go/cmd/wasm-plugins/awx:plugin.inventory_sync.yaml",
         "//go/cmd/wasm-plugins/awx:plugin.yaml",
         "//go/cmd/wasm-plugins/axis:plugin.stream.yaml",

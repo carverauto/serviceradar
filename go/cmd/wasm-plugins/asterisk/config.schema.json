@@ -1,0 +1,118 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["host"],
+  "properties": {
+    "host": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Asterisk hostname or IP address"
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "default": ["sip_wss"],
+      "description": "Ordered Asterisk probes to execute within the check budget",
+      "items": {
+        "type": "string",
+        "enum": ["sip_wss", "sip_tcp", "ari", "prometheus"]
+      }
+    },
+    "sip_port": {
+      "type": "integer",
+      "enum": [5060, 8088, 8089],
+      "default": 5060,
+      "description": "SIP port for sip_tcp probes (manifest-allowed ports: 5060, 8088, 8089)"
+    },
+    "wss_port": {
+      "type": "integer",
+      "enum": [5060, 8088, 8089],
+      "default": 8089,
+      "description": "WSS/HTTPS port for sip_wss and default HTTPS ARI/Prometheus URLs (manifest-allowed ports: 5060, 8088, 8089)"
+    },
+    "wss_path": {
+      "type": "string",
+      "default": "/ws",
+      "description": "WebSocket endpoint path for sip_wss"
+    },
+    "ari_base_url": {
+      "type": "string",
+      "pattern": "^https?://(?:\\[[^\\s\\]/?#@]+\\]|[^/?#@:\\s]+):(?:5060|8088|8089)(?:/[^?#\\s]*)?$",
+      "description": "Optional base URL for ARI on a manifest-allowed port (5060, 8088, 8089; defaults to https://<host>:<wss_port>)"
+    },
+    "prometheus_url": {
+      "type": "string",
+      "pattern": "^https?://(?:\\[[^\\s\\]/?#@]+\\]|[^/?#@:\\s]+):(?:5060|8088|8089)(?:[/?][^\\s]*)?$",
+      "description": "Optional full URL for Asterisk Prometheus /metrics endpoint on a manifest-allowed port (5060, 8088, 8089)"
+    },
+    "username": {
+      "type": "string",
+      "description": "SIP authentication username"
+    },
+    "password_secret_ref": {
+      "type": "string",
+      "pattern": "^credentialref:network-credential-(secret|grant):[A-Za-z0-9._-]+$",
+      "description": "CNPG credential reference for SIP password",
+      "secretRef": true,
+      "credentialKind": "username_password"
+    },
+    "password": {
+      "type": "string",
+      "description": "Materialized SIP password delivered at runtime",
+      "x-serviceradar-ui-hidden": true
+    },
+    "ari_username": {
+      "type": "string",
+      "description": "Optional ARI Basic authentication username"
+    },
+    "ari_password_secret_ref": {
+      "type": "string",
+      "pattern": "^credentialref:network-credential-(secret|grant):[A-Za-z0-9._-]+$",
+      "description": "Optional CNPG credential reference for ARI Basic authentication password",
+      "secretRef": true,
+      "credentialKind": "username_password"
+    },
+    "ari_password": {
+      "type": "string",
+      "description": "Materialized ARI password delivered at runtime",
+      "x-serviceradar-ui-hidden": true
+    },
+    "allow_unauthorized_sip": {
+      "type": "boolean",
+      "default": false,
+      "description": "Treat SIP 401/407 without credentials as OK (signaling reachable)"
+    },
+    "insecure_skip_verify": {
+      "type": "boolean",
+      "default": false,
+      "description": "Skip TLS certificate verification for self-signed or private-CA lab targets"
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 500,
+      "maximum": 8000,
+      "default": 8000,
+      "description": "Total check budget in milliseconds (clamped to 500..8000)"
+    },
+    "warn_ms": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Probe latency warning threshold in milliseconds"
+    },
+    "crit_ms": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Probe latency critical threshold in milliseconds"
+    },
+    "emit_telemetry": {
+      "type": "boolean",
+      "default": true,
+      "description": "Emit serviceradar.metric.v1 telemetry via sdk.EmitTelemetry"
+    },
+    "device_id": {
+      "type": "string",
+      "description": "Optional ServiceRadar device UID for metric attribution"
+    }
+  }
+}

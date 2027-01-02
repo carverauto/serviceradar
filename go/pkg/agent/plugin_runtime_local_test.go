@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -747,3 +750,186 @@ func TestWasmClockCompiler(t *testing.T) {
 
 // Ensure api.Module is used (imported for potential future use in test assertions).
 var _ api.Module = nil
+
+func TestNewPluginModuleConfigProvidesUniqueEntropyAcrossFreshInstances(t *testing.T) {
+	t.Parallel()
+
+	randomGetWasm := []byte{
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		0x01, 0x0b, 0x02,
+		0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+		0x60, 0x00, 0x01, 0x7f,
+		0x02, 0x25, 0x01,
+		0x16, 'w', 'a', 's', 'i', '_', 's', 'n', 'a', 'p', 's', 'h', 'o', 't', '_', 'p', 'r', 'e', 'v', 'i', 'e', 'w', '1',
+		0x0a, 'r', 'a', 'n', 'd', 'o', 'm', '_', 'g', 'e', 't',
+		0x00, 0x00,
+		0x03, 0x02, 0x01, 0x01,
+		0x05, 0x03, 0x01, 0x00, 0x01,
+		0x07, 0x10, 0x02,
+		0x06, 'm', 'e', 'm', 'o', 'r', 'y', 0x02, 0x00,
+		0x03, 'r', 'u', 'n', 0x00, 0x01,
+		0x0a, 0x0a, 0x01, 0x08, 0x00, 0x41, 0x00, 0x41, 0x10, 0x10, 0x00, 0x0b,
+	}
+
+	readEntropy := func() []byte {
+		ctx := context.Background()
+		rt := wazero.NewRuntime(ctx)
+		defer func() { _ = rt.Close(ctx) }()
+		if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+			t.Fatalf("instantiate wasi: %v", err)
+		}
+		mod, err := rt.InstantiateWithConfig(ctx, randomGetWasm, newPluginModuleConfig("entropy-check"))
+		if err != nil {
+			t.Fatalf("instantiate module: %v", err)
+		}
+		defer func() { _ = mod.Close(ctx) }()
+		res, err := mod.ExportedFunction("run").Call(ctx)
+		if err != nil {
+			t.Fatalf("run failed: %v", err)
+		}
+		if res[0] != 0 {
+			t.Fatalf("random_get errno = %d, want 0", res[0])
+		}
+		raw, ok := mod.Memory().Read(0, 16)
+		if !ok {
+			t.Fatal("failed to read WASI random_get output")
+		}
+		return append([]byte(nil), raw...)
+	}
+
+	first := readEntropy()
+	second := readEntropy()
+	if string(first) == string(second) {
+		t.Fatalf("fresh WASI instances produced identical random_get bytes: %x", first)
+	}
+}
+
+func TestHostTCPConnectTimeoutAndIPv4MappedResolution(t *testing.T) {
+	t.Parallel()
+
+	t.Run("stalled DNS lookup respects step timeout instead of assignment timeout", func(t *testing.T) {
+		t.Parallel()
+
+		memOnlyWasm := []byte{
+			0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+			0x05, 0x03, 0x01, 0x00, 0x01,
+			0x07, 0x0a, 0x01,
+			0x06, 'm', 'e', 'm', 'o', 'r', 'y', 0x02, 0x00,
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		rt := wazero.NewRuntime(ctx)
+		defer func() { _ = rt.Close(ctx) }()
+		mod, err := rt.Instantiate(ctx, memOnlyWasm)
+		if err != nil {
+			t.Fatalf("instantiate memory module: %v", err)
+		}
+		defer func() { _ = mod.Close(ctx) }()
+
+		const host = "pbx01.example.com"
+		if !mod.Memory().Write(0, []byte(host)) {
+			t.Fatal("failed to write host bytes to guest memory")
+		}
+
+		perms := pluginPermissions{
+			AllowedNetworks: []string{"192.0.2.0/24"},
+			AllowedPorts:    []int{5060},
+		}
+		perms.normalize()
+		exec := newPluginExecution(nil, &pluginAssignment{
+			Timeout:      10 * time.Second,
+			Capabilities: map[string]bool{"tcp_connect": true},
+			Permissions:  perms,
+		})
+		exec.resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+				<-dialCtx.Done()
+				return nil, dialCtx.Err()
+			},
+		}
+
+		start := time.Now()
+		rc := exec.hostTCPConnect(ctx, mod, 0, uint32(len(host)), 5060, 80)
+		elapsed := time.Since(start)
+		if rc != pluginErrTimeout {
+			t.Fatalf("hostTCPConnect rc = %d, want pluginErrTimeout (%d)", rc, pluginErrTimeout)
+		}
+		if elapsed >= time.Second {
+			t.Fatalf("stalled DNS took %v, expected bounded completion < 1s", elapsed)
+		}
+	})
+
+	t.Run("resolveAllowedAddr unmaps IPv4-mapped IPv6 DNS answers and literals", func(t *testing.T) {
+		t.Parallel()
+
+		pc, err := (&net.ListenConfig{}).ListenPacket(context.Background(), "udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen udp: %v", err)
+		}
+		defer func() { _ = pc.Close() }()
+
+		go func() {
+			buf := make([]byte, 512)
+			for {
+				n, addr, rErr := pc.ReadFrom(buf)
+				if rErr != nil {
+					return
+				}
+				if n < 17 {
+					continue
+				}
+				qend := 12
+				for qend < n && buf[qend] != 0 {
+					qend += int(buf[qend]) + 1
+				}
+				qend += 5
+				if qend > n {
+					continue
+				}
+				qtype := binary.BigEndian.Uint16(buf[qend-4 : qend-2])
+				resp := make([]byte, 0, qend+28)
+				resp = append(resp, buf[0], buf[1], 0x81, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+				resp = append(resp, buf[12:qend]...)
+				if qtype == 28 {
+					resp[7] = 1
+					resp = append(resp,
+						0xc0, 0x0c,
+						0x00, 0x1c,
+						0x00, 0x01,
+						0x00, 0x00, 0x00, 0x3c,
+						0x00, 0x10,
+						0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 10,
+					)
+				}
+				_, _ = pc.WriteTo(resp, addr)
+			}
+		}()
+
+		perms := pluginPermissions{AllowedNetworks: []string{"192.0.2.0/24"}}
+		perms.normalize()
+		exec := newPluginExecution(nil, &pluginAssignment{Permissions: perms})
+		dnsAddr := pc.LocalAddr().String()
+		exec.resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(dialCtx, "udp", dnsAddr)
+			},
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		got, ok := exec.resolveAllowedAddr(ctx, "pbx01.example.com")
+		want := netip.MustParseAddr("192.0.2.10")
+		if !ok || got != want || !got.Is4() {
+			t.Fatalf("resolveAllowedAddr(pbx01.example.com) = (%v, %v), want (%v, true)", got, ok, want)
+		}
+		if lit, litOK := exec.resolveAllowedAddr(ctx, "::ffff:192.0.2.10"); !litOK || lit != want || !lit.Is4() {
+			t.Fatalf("resolveAllowedAddr(::ffff:192.0.2.10) = (%v, %v), want (%v, true)", lit, litOK, want)
+		}
+		if _, badOK := exec.resolveAllowedAddr(ctx, "::ffff:198.51.100.10"); badOK {
+			t.Fatal("expected disallowed IPv4-mapped literal to be rejected")
+		}
+	})
+}

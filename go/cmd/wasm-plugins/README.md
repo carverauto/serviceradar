@@ -47,6 +47,7 @@ Replace `<instance-url>` with the URL of your ServiceRadar instance.
 | Directory | What it monitors |
 |---|---|
 | `alienvault-otx` | AlienVault OTX threat-intelligence indicators |
+| [`asterisk`](asterisk/README.md) | Asterisk PBX signaling and management endpoints |
 | `awx` | Ansible AWX / Automation Controller — job inventory sync |
 | `axis` | Axis network cameras — stream health and device signals |
 | `dusk-checker` | Dusk network node liveness and peer health |
