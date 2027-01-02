@@ -9,6 +9,11 @@ defmodule ServiceRadarWebNG.Catalog do
   propagation and JSON-ready map serialization.
   """
 
+  use Boundary,
+    top_level?: true,
+    deps: [ServiceRadar, ServiceRadarWebNG, ServiceRadarWebNG.Dashboards],
+    exports: :all
+
   alias ServiceRadar.Catalog, as: CoreCatalog
   alias ServiceRadar.Catalog.CatalogRepository
   alias ServiceRadar.Catalog.CatalogSyncWorker
@@ -20,9 +25,16 @@ defmodule ServiceRadarWebNG.Catalog do
   alias ServiceRadar.Catalog.ReleaseCatalogClient
   alias ServiceRadar.Catalog.SvgSanitizer
   alias ServiceRadar.DeclarativeChecks.CanonicalJSON
+  alias ServiceRadar.Events.AuditWriter
+  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
+  alias ServiceRadarWebNG.Dashboards.Packages, as: DashboardPackages
   alias ServiceRadarWebNG.DeclarativeChecks
 
+  require Logger
+
   @public_developer_portal_url "https://developer.serviceradar.cloud/packs"
+  @install_permission "catalog.packs.install"
+  @publish_dashboard_permission "dashboards.packages.publish"
 
   @categories [
     "Storage & NVR",
@@ -127,11 +139,52 @@ defmodule ServiceRadarWebNG.Catalog do
   end
 
   @doc """
-  Checks Wasm `plugin_dependencies` readiness via `ServiceRadar.Catalog.check_dependencies/2`.
+  Checks Wasm `plugin_dependencies` and SDK `dashboard_package_dependencies` /
+  bundled `resources.dashboard_packages` readiness via
+  `ServiceRadar.Catalog.check_dependencies/2`.
   """
   @spec check_dependencies(map() | [map()], keyword()) :: {:ok, map()} | {:error, term()}
   def check_dependencies(manifest_or_deps, opts \\ []) do
     CoreCatalog.check_dependencies(manifest_or_deps, core_opts(opts))
+  end
+
+  @doc """
+  Stages bundled SDK dashboard packages declared in a Solution Pack's
+  `resources.dashboard_packages` into `platform.dashboard_packages` and NATS
+  JetStream Object Store.
+
+  Strictly enforces BOTH `"catalog.packs.install"` and
+  `"dashboards.packages.publish"`, executes Object Store writes outside any DB
+  transaction, NEVER enables a route (`enable_route: false`), emits a redacted
+  OCSF audit event, and returns the refreshed dependency report.
+  """
+  @spec stage_dashboard_packages(String.t() | map() | binary(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def stage_dashboard_packages(slug_or_pack, opts \\ []) when is_list(opts) do
+    scope = Keyword.get(opts, :scope)
+    publisher = Keyword.get(opts, :package_publisher, &DashboardPackages.publish/3)
+    audit_writer = Keyword.get(opts, :audit_writer, AuditWriter)
+
+    c_opts =
+      opts
+      |> Keyword.drop([:package_publisher, :audit_writer])
+      |> core_opts()
+      |> Keyword.put_new(:skip_srql_nif?, true)
+
+    with :ok <- authorize_stage_dashboard_packages(scope),
+         {:ok, validated} <- resolve_stageable_pack(slug_or_pack, c_opts),
+         {:ok, staged} <- stage_bundled_dashboard_entries(validated, scope, publisher),
+         :ok <- emit_stage_audit_event(audit_writer, scope, validated.manifest, staged),
+         {:ok, dep_report} <-
+           check_dependencies(validated.manifest, Keyword.drop(opts, [:package_publisher, :audit_writer])) do
+      {:ok,
+       %{
+         pack_id: validated.manifest["id"],
+         pack_version: validated.manifest["version"],
+         staged: staged,
+         dependency_report: dep_report
+       }}
+    end
   end
 
   @doc """
@@ -511,6 +564,7 @@ defmodule ServiceRadarWebNG.Catalog do
     checks = List.wrap(resources["checks"])
     rules = List.wrap(resources["rules"])
     dashboards = List.wrap(resources["dashboards"])
+    dashboard_packages = List.wrap(resources["dashboard_packages"])
     detail? = Keyword.get(opts, :detail?, false)
     source_type = Keyword.get(opts, :source_type, "builtin")
 
@@ -545,11 +599,14 @@ defmodule ServiceRadarWebNG.Catalog do
       "counts" => %{
         "checks" => length(checks),
         "rules" => length(rules),
-        "dashboards" => length(dashboards)
+        "dashboards" => length(dashboards),
+        "dashboard_packages" => length(dashboard_packages)
       },
       "config" => List.wrap(manifest["config"]),
       "credential_slots" => List.wrap(manifest["credential_slots"]),
-      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"])
+      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"]),
+      "dashboard_package_dependencies" => List.wrap(manifest["dashboard_package_dependencies"]),
+      "bundled_dashboard_packages" => Enum.map(dashboard_packages, &summarize_bundled_dashboard_package/1)
     }
 
     if detail? do
@@ -624,6 +681,8 @@ defmodule ServiceRadarWebNG.Catalog do
         _ -> nil
       end
 
+    dashboard_packages = List.wrap(resources["dashboard_packages"])
+
     base = %{
       "id" => inst.pack_id,
       "slug" => inst.slug,
@@ -643,11 +702,14 @@ defmodule ServiceRadarWebNG.Catalog do
       "counts" => %{
         "checks" => length(List.wrap(resources["checks"])),
         "rules" => length(List.wrap(resources["rules"])),
-        "dashboards" => length(List.wrap(resources["dashboards"]))
+        "dashboards" => length(List.wrap(resources["dashboards"])),
+        "dashboard_packages" => length(dashboard_packages)
       },
       "config" => List.wrap(manifest["config"]),
       "credential_slots" => List.wrap(manifest["credential_slots"]),
-      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"])
+      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"]),
+      "dashboard_package_dependencies" => List.wrap(manifest["dashboard_package_dependencies"]),
+      "bundled_dashboard_packages" => Enum.map(dashboard_packages, &summarize_bundled_dashboard_package/1)
     }
 
     if detail? do
@@ -799,4 +861,145 @@ defmodule ServiceRadarWebNG.Catalog do
   end
 
   defp newer_semver?(_, _), do: false
+
+  defp authorize_stage_dashboard_packages(scope) do
+    if scope_can?(scope, @install_permission) and scope_can?(scope, @publish_dashboard_permission) do
+      :ok
+    else
+      {:error, :forbidden}
+    end
+  end
+
+  defp scope_can?(%{permissions: %MapSet{} = permissions}, permission) when is_binary(permission) do
+    CoreRBAC.Catalog.holds?(permissions, permission)
+  end
+
+  defp scope_can?(%{user: user}, permission) when not is_nil(user) and is_binary(permission) do
+    CoreRBAC.has_permission?(user, permission)
+  end
+
+  defp scope_can?(_scope, _permission), do: false
+
+  defp resolve_stageable_pack(pack_ref, c_opts) when is_binary(pack_ref) do
+    if String.starts_with?(pack_ref, <<0x28, 0xB5, 0x2F, 0xFD>>) or String.starts_with?(pack_ref, "PK") do
+      CoreCatalog.validate_pack(pack_ref, c_opts)
+    else
+      case CoreCatalog.get_builtin_pack(pack_ref) do
+        {:ok, validated} -> PackManifest.validate_pack_tree(validated.files, c_opts)
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  defp resolve_stageable_pack(%{files: files}, c_opts) when is_map(files) do
+    PackManifest.validate_pack_tree(files, c_opts)
+  end
+
+  defp resolve_stageable_pack(%{"files" => files}, c_opts) when is_map(files) do
+    PackManifest.validate_pack_tree(files, c_opts)
+  end
+
+  defp resolve_stageable_pack(file_map, c_opts) when is_map(file_map) do
+    PackManifest.validate_pack_tree(file_map, c_opts)
+  end
+
+  defp stage_bundled_dashboard_entries(%{dashboard_packages: []}, _scope, _publisher), do: {:ok, []}
+
+  defp stage_bundled_dashboard_entries(validated, scope, publisher) do
+    manifest = validated.manifest
+
+    validated.dashboard_packages
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      manifest_bytes = Map.fetch!(validated.files, item.manifest_file)
+      renderer_bytes = Map.fetch!(validated.files, item.renderer_file)
+
+      publish_opts = [
+        scope: scope,
+        enable_route: false,
+        source_type: :upload,
+        source_metadata: %{
+          "solution_pack" => %{
+            "pack_id" => manifest["id"],
+            "pack_version" => manifest["version"],
+            "pack_slug" => manifest["slug"],
+            "manifest_file" => item.manifest_file,
+            "renderer_file" => item.renderer_file
+          }
+        }
+      ]
+
+      case publisher.(manifest_bytes, renderer_bytes, publish_opts) do
+        {:ok, %{package: pkg, result: result}} ->
+          entry = %{
+            id: pkg.id && to_string(pkg.id),
+            dashboard_id: pkg.dashboard_id,
+            version: pkg.version,
+            status: pkg.status,
+            verification_status: pkg.verification_status,
+            content_hash: pkg.content_hash,
+            result: result
+          }
+
+          {:cont, {:ok, [entry | acc]}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, entries} -> {:ok, Enum.reverse(entries)}
+      error -> error
+    end
+  end
+
+  defp emit_stage_audit_event(_audit_writer, _scope, _manifest, []), do: :ok
+
+  defp emit_stage_audit_event(audit_writer, scope, manifest, staged) do
+    audit_writer.write_async(
+      action: :create,
+      resource_type: "solution_pack",
+      resource_id: manifest["id"],
+      resource_name: "#{manifest["slug"] || manifest["id"]}@#{manifest["version"]}",
+      actor: actor_from_scope(scope),
+      details: %{
+        action: "solution_pack.stage_dashboard_packages",
+        pack_id: manifest["id"],
+        pack_version: manifest["version"],
+        pack_slug: manifest["slug"],
+        staged_packages:
+          Enum.map(staged, fn item ->
+            %{
+              "id" => item.id,
+              "dashboard_id" => item.dashboard_id,
+              "version" => item.version,
+              "status" => to_string(item.status),
+              "verification_status" => item.verification_status,
+              "result" => to_string(item.result)
+            }
+          end)
+      }
+    )
+
+    :ok
+  rescue
+    error ->
+      Logger.warning("SolutionPack stage_dashboard_packages audit write raised: #{inspect(error)}")
+      :ok
+  end
+
+  defp actor_from_scope(%{user: %{} = user}), do: user
+  defp actor_from_scope(_), do: nil
+
+  defp summarize_bundled_dashboard_package(entry) when is_map(entry) do
+    %{
+      "dashboard_id" => entry["dashboard_id"],
+      "version" => entry["version"],
+      "manifest_file" => entry["manifest_file"],
+      "renderer_file" => entry["renderer_file"],
+      "required" => Map.get(entry, "required", true) != false,
+      "route_slug" => entry["route_slug"],
+      "placement" => entry["placement"] || "dashboard",
+      "name" => entry["name"]
+    }
+  end
 end

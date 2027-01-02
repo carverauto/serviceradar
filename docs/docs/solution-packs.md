@@ -94,15 +94,30 @@ packs/storage-and-nvr-health/
     camera-silence-alert.json
   dashboards/
     storage-and-nvr-overview.json
+  dashboard_packages/
+    example-ops/
+      manifest.json
+      renderer.js
   assets/
     architecture.svg
 ```
 
-- **`manifest.json`**: Declares `pack_format_version: 1`, reverse-DNS `id`, `slug`, `name`, SemVer `version`, `author`, `license`, `min_serviceradar_version`, `categories`, sanitized inline SVG `icon`, `description`, typed `config` parameters, abstract `credential_slots`, optional Wasm `plugin_dependencies`, `resources` references, and a complete `files` SHA-256 digest map.
+- **`manifest.json`**: Declares `pack_format_version: 1`, reverse-DNS `id`, `slug`, `name`, SemVer `version`, `author`, `license`, `min_serviceradar_version`, `categories`, sanitized inline SVG `icon`, `description`, typed `config` parameters, abstract `credential_slots`, optional Wasm `plugin_dependencies`, optional SDK `dashboard_package_dependencies`, `resources` references, and a complete `files` SHA-256 digest map.
 - **`checks/*.json`**: Canonical `schema_version: 1` `DeclarativeCheck` DAG definitions.
 - **`rules/*.json`**: `StatefulAlertRule`, `EventRule`, and `ZenRule` definitions. Each rule entry supports `"install_state": "enabled" | "paused"` so high-sensitivity detection rules can install paused for baseline inspection without being re-enabled on upgrade. A `StatefulAlertRule` `match` (and its `recovery` clause) may only use keys the alert engine reads, such as `subject_prefix` and `attribute_equals`; to alert on a check transition, match `subject_prefix: "declarative_check.health.state_change"` with `attribute_equals: {"check_slug": ..., "to_status": ...}`. Validation rejects any other key (`unknown_match_key`), because the engine would ignore it and match every event. A rule that covers a status should not also have that status in the check's `alert_policy.open_on_statuses`, or one condition raises two alerts.
 - **`dashboards/*.json`**: Portable authored dashboard JSON documents.
+- **`dashboard_packages/<slug>/`**: Optional bundled SDK dashboard packages (`manifest.json` plus `renderer.js`, `.mjs`, or `.wasm`) declared under `resources.dashboard_packages`. Unlisted files under `dashboard_packages/` are rejected.
 - **`README.md` and `assets/*`**: Documentation and sanitized SVG/image previews rendered in the Catalog Gallery.
+
+### SDK Dashboard Packages (`dashboard_package_dependencies` & `resources.dashboard_packages`)
+
+In addition to portable JSON grid dashboards (`dashboards/*.json`), `pack_format_version: 1` packs can reference or bundle custom `@carverauto/serviceradar-dashboard-sdk` packages (`dashboard-browser-module-v1` or `dashboard-wasm-v1`):
+
+- **`dashboard_package_dependencies`**: Declares external or required dashboard packages with reverse-DNS `dashboard_id`, SemVer `version_constraint`, optional `required` (default `true`), and optional `DashboardInstance` binding fields (`route_slug`, `placement`: `"dashboard" | "map" | "custom"`, `name`, `settings`).
+- **`resources.dashboard_packages`**: Bundles a package inside the `.srpack` archive using `dashboard_id`, exact SemVer `version`, `manifest_file` (`dashboard_packages/<slug>/manifest.json`), `renderer_file` (`dashboard_packages/<slug>/<artifact>` ending in `.js`, `.mjs`, or `.wasm`), optional `required`, and the same optional `DashboardInstance` binding fields. Route slugs must be unique across both lists, and `(dashboard_id, version)` must be unique within `resources.dashboard_packages`.
+- **Digest and secret-free rules**: Bundled `manifest.json` files must match `dashboard_id`, `version`, and renderer contract (`browser_module` requires `interface_version: "dashboard-browser-module-v1"` and `trust: "trusted"`; `browser_wasm` requires `interface_version: "dashboard-wasm-v1"`), and pass strict secret-free scanning. The `renderer_file` bytes must match both `manifest.files` and `renderer.sha256`, and are excluded from raw-string secret heuristics to avoid false positives on minified JavaScript or binary Wasm.
+- **Staging vs. admin approval boundary**: Staging bundled dashboard packages runs through `POST /api/v2/catalog/packs/:slug/stage-dashboard-packages` (requires `catalog.packs.install` and `dashboards.packages.publish`) outside database transactions, writes the renderer artifact to NATS JetStream Object Store, and records `status: :staged`, `verification_status: "verified"`, and `enable_route: false` in `platform.dashboard_packages`. Pack installation never auto-enables `:staged` browser-module renderers; an administrator must explicitly approve each package at `/settings/dashboards/packages` (`dashboards.packages.enable`) before active installation proceeds.
+- **Managed `DashboardInstance` binding**: Once approved and installed, declared `route_slug` placements reconcile into `DashboardInstance` records tagged with pack provenance (`pack_id`, `pack_version`, `managed`, `template_fingerprint`, `parameter_overrides`) in `metadata["solution_pack"]`. Upgrades preserve `owner_id`, `visibility`, and `is_default`, protect detached (`managed: false`) or structurally diverged instances, and fail closed rather than overwriting an unrelated dashboard's route slug.
 
 ### Deterministic `.srpack` Archive Contract
 
@@ -220,7 +235,7 @@ serviceradar pack index ./dist \
   --base-url https://packs.example.com/releases/v0.1.0
 ```
 
-Scans `.srpack` and `.srpack.sig` pairs and emits `serviceradar-pack-index.json` (`format_version: 1`) with embedded manifests, SHA-256 digests, resource counts, download URLs, and signature URLs.
+Scans `.srpack` and `.srpack.sig` pairs and emits `serviceradar-pack-index.json` (`format_version: 1`) with embedded manifests, SHA-256 digests, resource counts (including `dashboard_packages`), download URLs, and signature URLs.
 
 ---
 

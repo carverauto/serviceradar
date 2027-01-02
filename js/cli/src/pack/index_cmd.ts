@@ -40,6 +40,7 @@ export interface PackIndexEntry {
     checks: number
     rules: number
     dashboards: number
+    dashboard_packages: number
   }
   manifest: Record<string, unknown>
 }

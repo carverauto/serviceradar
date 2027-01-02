@@ -27,6 +27,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
   alias ServiceRadar.Catalog.InstalledSolutionPackCredentialBinding
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Dashboards.DashboardInstance
   alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.DeclarativeChecks.CanonicalJSON
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
@@ -49,6 +50,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
     ZenRule,
     AuthoredDashboard,
     DashboardPanel,
+    DashboardInstance,
     InstalledSolutionPack,
     InstalledSolutionPackCredentialBinding
   ]
@@ -116,6 +118,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
              default_config,
              resolved_config,
              normalized_bindings,
+             dep_report,
              params,
              opts
            ) do
@@ -192,6 +195,25 @@ defmodule ServiceRadar.Catalog.Reconciler do
     })
   end
 
+  @doc """
+  Computes the canonical lowercase SHA-256 `template_fingerprint` for a managed
+  `DashboardInstance` binding (`dashboard_id`, `route_slug`, `placement`,
+  `name`, `default_settings`).
+  """
+  @spec dashboard_package_template_fingerprint(map() | struct()) :: String.t()
+  def dashboard_package_template_fingerprint(entry) do
+    plain = to_plain_string_map(entry)
+
+    CanonicalJSON.sha256(%{
+      "dashboard_id" => to_string(Map.get(plain, "dashboard_id", "")),
+      "route_slug" => to_string(Map.get(plain, "route_slug", "")),
+      "placement" => to_string(Map.get(plain, "placement") || "dashboard"),
+      "name" => to_string(Map.get(plain, "name", "")),
+      "default_settings" =>
+        Map.get(plain, "default_settings") || Map.get(plain, "settings") || %{}
+    })
+  end
+
   ## Plan construction
 
   defp build_reconciliation_plan(
@@ -200,6 +222,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
          default_config,
          resolved_config,
          bindings,
+         dep_report,
          params,
          opts
        ) do
@@ -236,9 +259,25 @@ defmodule ServiceRadar.Catalog.Reconciler do
              custom_overrides,
              decisions,
              opts
+           ),
+         {:ok, dashboard_package_plans} <-
+           plan_dashboard_packages(
+             Map.get(dep_report, :dashboard_dependencies, []),
+             manifest,
+             resolved_config,
+             custom_overrides,
+             decisions,
+             opts
            ) do
       orphan_plans =
-        plan_orphans(existing_pack, check_plans, rule_plans, dashboard_plans, decisions)
+        plan_orphans(
+          existing_pack,
+          check_plans,
+          rule_plans,
+          dashboard_plans,
+          dashboard_package_plans,
+          decisions
+        )
 
       {:ok,
        %{
@@ -252,9 +291,13 @@ defmodule ServiceRadar.Catalog.Reconciler do
          checks: check_plans,
          rules: rule_plans,
          dashboards: dashboard_plans,
+         dashboard_packages: dashboard_package_plans,
          orphans: orphan_plans,
          has_diverged?:
-           Enum.any?(check_plans ++ rule_plans ++ dashboard_plans, &(&1.diverged? == true))
+           Enum.any?(
+             check_plans ++ rule_plans ++ dashboard_plans ++ dashboard_package_plans,
+             &(&1.diverged? == true)
+           )
        }}
     end
   end
@@ -814,13 +857,271 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
-  defp plan_orphans(nil, _checks, _rules, _dashboards, _decisions), do: []
+  defp plan_dashboard_packages(
+         dashboard_deps,
+         manifest,
+         resolved_config,
+         config_overrides,
+         decisions,
+         opts
+       ) do
+    dashboard_deps
+    |> Enum.filter(fn dep ->
+      dep.status == :satisfied and is_binary(dep.route_slug) and dep.route_slug != ""
+    end)
+    |> Enum.reduce_while({:ok, []}, fn dep, {:ok, acc} ->
+      route_slug = dep.route_slug
+      res_key = "dashboard_package:#{route_slug}"
+      decision = Map.get(decisions, res_key, :keep_customized)
+      existing = lookup_existing_dashboard_instance(route_slug, opts)
 
-  defp plan_orphans(existing_pack, check_plans, rule_plans, dashboard_plans, decisions) do
+      with {:ok, active_name} <- resolve_dashboard_pkg_name(dep, resolved_config),
+           {:ok, active_settings} <- resolve_dashboard_pkg_settings(dep, resolved_config),
+           :ok <-
+             check_dashboard_route_ownership(
+               existing,
+               manifest["id"],
+               dep.dashboard_id,
+               route_slug
+             ) do
+        target_spec = %{
+          "dashboard_id" => dep.dashboard_id,
+          "dashboard_package_id" => dep.matched_package_id,
+          "route_slug" => route_slug,
+          "placement" => dep.placement || "dashboard",
+          "name" => active_name,
+          "settings" => active_settings,
+          "enabled" => true
+        }
+
+        template_fp = dashboard_package_template_fingerprint(target_spec)
+
+        plan_item =
+          classify_dashboard_package_action(
+            res_key,
+            dep,
+            manifest,
+            target_spec,
+            template_fp,
+            config_overrides,
+            existing,
+            decision
+          )
+
+        {:cont, {:ok, [plan_item | acc]}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, list} -> {:ok, Enum.reverse(list)}
+      err -> err
+    end
+  end
+
+  defp resolve_dashboard_pkg_name(dep, resolved_config) do
+    raw_name = dep.name || dep.dashboard_id
+
+    case PackManifest.resolve_pack_params(raw_name, resolved_config, "manifest.json") do
+      {:ok, name} when is_binary(name) and name != "" -> {:ok, name}
+      {:ok, _} -> {:ok, dep.dashboard_id}
+      {:error, errs} -> {:error, errs}
+    end
+  end
+
+  defp resolve_dashboard_pkg_settings(dep, resolved_config) do
+    raw_settings = dep.settings || %{}
+
+    case PackManifest.resolve_pack_params(raw_settings, resolved_config, "manifest.json") do
+      {:ok, settings} when is_map(settings) -> {:ok, settings}
+      {:ok, _} -> {:ok, %{}}
+      {:error, errs} -> {:error, errs}
+    end
+  end
+
+  defp check_dashboard_route_ownership(nil, _pack_id, _dashboard_id, _route_slug), do: :ok
+
+  defp check_dashboard_route_ownership(existing, pack_id, dashboard_id, route_slug) do
+    sp_meta = get_solution_pack_meta(existing)
+    managed_by_this_pack? = is_map(sp_meta) and sp_meta["pack_id"] == pack_id
+    existing_dashboard_id = resolve_existing_instance_dashboard_id(existing, sp_meta)
+
+    if not managed_by_this_pack? and existing_dashboard_id != dashboard_id do
+      {:error, {:dashboard_route_conflict, route_slug}}
+    else
+      :ok
+    end
+  end
+
+  defp classify_dashboard_package_action(
+         res_key,
+         dep,
+         manifest,
+         target_spec,
+         template_fp,
+         config_overrides,
+         nil,
+         _decision
+       ) do
+    overrides = maybe_put_map(%{}, "config", config_overrides)
+    sp_meta = build_solution_pack_meta(manifest, dep.dashboard_id, template_fp, overrides)
+
+    %{
+      key: res_key,
+      kind: :dashboard_package,
+      dashboard_id: dep.dashboard_id,
+      dashboard_package_id: dep.matched_package_id,
+      route_slug: dep.route_slug,
+      action: :create,
+      diverged?: false,
+      template_fingerprint: template_fp,
+      parameter_overrides: overrides,
+      target: Map.put(target_spec, "solution_pack", sp_meta),
+      existing: nil
+    }
+  end
+
+  defp classify_dashboard_package_action(
+         res_key,
+         dep,
+         manifest,
+         target_spec,
+         template_fp,
+         config_overrides,
+         existing,
+         decision
+       ) do
+    sp_meta = get_solution_pack_meta(existing) || %{}
+    managed_by_this_pack? = sp_meta["pack_id"] == manifest["id"]
+    was_managed? = managed_by_this_pack? and sp_meta["managed"] == true
+    stored_fp = sp_meta["template_fingerprint"]
+    existing_dashboard_id = resolve_existing_instance_dashboard_id(existing, sp_meta)
+
+    current_fp =
+      dashboard_package_template_fingerprint(%{
+        "dashboard_id" => existing_dashboard_id || "",
+        "route_slug" => field_val(existing, :route_slug) || dep.route_slug,
+        "placement" => to_string(field_val(existing, :placement) || "dashboard"),
+        "name" => field_val(existing, :name) || "",
+        "default_settings" => field_val(existing, :settings) || %{}
+      })
+
+    diverged? = not was_managed? or stored_fp != current_fp
+    existing_overrides = stringify_flat_map(sp_meta["parameter_overrides"] || %{})
+    merged_overrides = maybe_merge_nested_config(existing_overrides, config_overrides)
+
+    cond do
+      diverged? and decision != :reset_to_upstream ->
+        %{
+          key: res_key,
+          kind: :dashboard_package,
+          dashboard_id: dep.dashboard_id,
+          dashboard_package_id: dep.matched_package_id,
+          route_slug: dep.route_slug,
+          action: if(was_managed?, do: :skipped_diverged, else: :skipped_detached),
+          diverged?: true,
+          template_fingerprint: stored_fp,
+          parameter_overrides: existing_overrides,
+          target: target_spec,
+          existing: existing
+        }
+
+      not diverged? and stored_fp == template_fp and
+        sp_meta["pack_version"] == manifest["version"] and
+        field_val(existing, :dashboard_package_id) == dep.matched_package_id and
+        field_val(existing, :enabled) == true and
+          merged_overrides == existing_overrides ->
+        %{
+          key: res_key,
+          kind: :dashboard_package,
+          dashboard_id: dep.dashboard_id,
+          dashboard_package_id: dep.matched_package_id,
+          route_slug: dep.route_slug,
+          action: :unchanged,
+          diverged?: false,
+          template_fingerprint: template_fp,
+          parameter_overrides: existing_overrides,
+          target: target_spec,
+          existing: existing
+        }
+
+      true ->
+        next_sp_meta =
+          build_solution_pack_meta(manifest, dep.dashboard_id, template_fp, merged_overrides)
+
+        %{
+          key: res_key,
+          kind: :dashboard_package,
+          dashboard_id: dep.dashboard_id,
+          dashboard_package_id: dep.matched_package_id,
+          route_slug: dep.route_slug,
+          action:
+            if(decision == :reset_to_upstream and diverged?,
+              do: :reset_to_upstream,
+              else: :update
+            ),
+          diverged?: diverged?,
+          template_fingerprint: template_fp,
+          parameter_overrides: merged_overrides,
+          target: Map.put(target_spec, "solution_pack", next_sp_meta),
+          existing: existing
+        }
+    end
+  end
+
+  defp build_solution_pack_meta(manifest, dashboard_id, template_fp, overrides) do
+    %{
+      "pack_id" => manifest["id"],
+      "pack_version" => manifest["version"],
+      "managed" => true,
+      "template_fingerprint" => template_fp,
+      "parameter_overrides" => overrides,
+      "dashboard_id" => dashboard_id
+    }
+  end
+
+  defp get_solution_pack_meta(existing) when is_map(existing) do
+    meta = field_val(existing, :metadata) || %{}
+
+    case Map.get(meta, "solution_pack") || Map.get(meta, :solution_pack) do
+      sp when is_map(sp) -> stringify_flat_map(sp)
+      _ -> nil
+    end
+  end
+
+  defp resolve_existing_instance_dashboard_id(existing, sp_meta) do
+    assoc = field_val(existing, :dashboard_package)
+
+    cond do
+      is_map(assoc) and not is_nil(field_val(assoc, :dashboard_id)) ->
+        to_string(field_val(assoc, :dashboard_id))
+
+      not is_nil(field_val(existing, :dashboard_id)) ->
+        to_string(field_val(existing, :dashboard_id))
+
+      is_map(sp_meta) and is_binary(sp_meta["dashboard_id"]) ->
+        sp_meta["dashboard_id"]
+
+      true ->
+        nil
+    end
+  end
+
+  defp plan_orphans(nil, _checks, _rules, _dashboards, _dashboard_packages, _decisions), do: []
+
+  defp plan_orphans(
+         existing_pack,
+         check_plans,
+         rule_plans,
+         dashboard_plans,
+         dashboard_package_plans,
+         decisions
+       ) do
     prev = field_val(existing_pack, :resource_manifest) || %{}
     next_checks = MapSet.new(check_plans, & &1.slug)
     next_rules = MapSet.new(rule_plans, &{&1.rule_kind, &1.name})
     next_dashboards = MapSet.new(dashboard_plans, & &1.slug)
+    next_dashboard_packages = MapSet.new(dashboard_package_plans, & &1.route_slug)
 
     orphan_checks =
       prev
@@ -858,7 +1159,32 @@ defmodule ServiceRadar.Catalog.Reconciler do
         %{key: key, kind: :dashboard, slug: slug, action: orphan_action(decisions, key)}
       end)
 
-    orphan_checks ++ orphan_rules ++ orphan_dashboards
+    orphan_dashboard_packages =
+      prev
+      |> Map.get("dashboard_packages", [])
+      |> Enum.map(fn
+        %{"route_slug" => slug} = entry -> {slug, entry["dashboard_id"]}
+        %{route_slug: slug} = entry -> {slug, entry[:dashboard_id]}
+        slug when is_binary(slug) -> {slug, nil}
+        _ -> nil
+      end)
+      |> Enum.reject(fn
+        nil -> true
+        {slug, _} -> MapSet.member?(next_dashboard_packages, slug)
+      end)
+      |> Enum.map(fn {slug, dash_id} ->
+        key = "dashboard_package:#{slug}"
+
+        %{
+          key: key,
+          kind: :dashboard_package,
+          route_slug: slug,
+          dashboard_id: dash_id,
+          action: orphan_action(decisions, key)
+        }
+      end)
+
+    orphan_checks ++ orphan_rules ++ orphan_dashboards ++ orphan_dashboard_packages
   end
 
   defp orphan_action(decisions, key) do
@@ -904,13 +1230,15 @@ defmodule ServiceRadar.Catalog.Reconciler do
       with {:ok, check_results} <- apply_checks_cnpg(plan.checks, bindings, opts),
            {:ok, rule_results} <- apply_rules_cnpg(plan.rules),
            {:ok, dash_results} <- apply_dashboards_cnpg(plan.dashboards, caller_actor),
-           :ok <- apply_orphans_cnpg(plan.orphans),
+           {:ok, dash_pkg_results} <- apply_dashboard_packages_cnpg(plan.dashboard_packages),
+           :ok <- apply_orphans_cnpg(plan.orphans, validated.manifest["id"]),
            {:ok, installed_pack} <-
              upsert_installed_pack_cnpg(
                validated.manifest,
                existing_pack,
                resolved_config,
                bindings,
+               plan.dashboard_packages,
                source,
                caller_actor
              ) do
@@ -920,7 +1248,8 @@ defmodule ServiceRadar.Catalog.Reconciler do
            installed_pack: installed_pack,
            applied_checks: check_results,
            applied_rules: rule_results,
-           applied_dashboards: dash_results
+           applied_dashboards: dash_results,
+           applied_dashboard_packages: dash_pkg_results
          })}
       end
     end
@@ -1265,7 +1594,87 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end)
   end
 
-  defp apply_orphans_cnpg(orphans) do
+  defp apply_dashboard_packages_cnpg(dashboard_package_plans) do
+    dashboard_package_plans
+    |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+      res =
+        case item.action do
+          :create ->
+            upsert_dashboard_instance_cnpg(item.target)
+
+          act when act in [:update, :reset_to_upstream] ->
+            update_dashboard_instance_cnpg(item.existing, item.target, act)
+
+          other ->
+            {:ok, %{route_slug: item.route_slug, action: other, record: item.existing}}
+        end
+
+      case res do
+        {:ok, entry} -> {:cont, {:ok, [entry | acc]}}
+        {:error, err} -> {:halt, {:error, err}}
+      end
+    end)
+    |> case do
+      {:ok, list} -> {:ok, Enum.reverse(list)}
+      err -> err
+    end
+  end
+
+  defp upsert_dashboard_instance_cnpg(doc) do
+    attrs = %{
+      dashboard_package_id: doc["dashboard_package_id"],
+      name: doc["name"],
+      route_slug: doc["route_slug"],
+      placement: coerce_placement_atom(doc["placement"]),
+      enabled: true,
+      settings: doc["settings"] || %{},
+      metadata: %{"solution_pack" => doc["solution_pack"]}
+    }
+
+    case DashboardInstance
+         |> Ash.Changeset.for_create(:upsert, attrs, actor: @reconciler_actor)
+         |> Ash.create(actor: @reconciler_actor) do
+      {:ok, instance} ->
+        {:ok, %{route_slug: doc["route_slug"], action: :created, record: instance}}
+
+      {:error, err} ->
+        {:error, err}
+    end
+  end
+
+  defp update_dashboard_instance_cnpg(existing, doc, act) do
+    existing_meta = field_val(existing, :metadata) || %{}
+
+    merged_meta =
+      Map.put(stringify_flat_map(existing_meta), "solution_pack", doc["solution_pack"])
+
+    # Omit owner_id, visibility, and is_default so operator choices are preserved across upgrades.
+    attrs = %{
+      dashboard_package_id: doc["dashboard_package_id"],
+      name: doc["name"],
+      placement: coerce_placement_atom(doc["placement"]),
+      enabled: true,
+      settings: doc["settings"] || %{},
+      metadata: merged_meta
+    }
+
+    case existing
+         |> Ash.Changeset.for_update(:update, attrs, actor: @reconciler_actor)
+         |> Ash.update(actor: @reconciler_actor) do
+      {:ok, updated} ->
+        {:ok, %{route_slug: doc["route_slug"], action: act, record: updated}}
+
+      {:error, err} ->
+        {:error, err}
+    end
+  end
+
+  defp coerce_placement_atom(p) when p in [:dashboard, "dashboard"], do: :dashboard
+  defp coerce_placement_atom(p) when p in [:map, "map"], do: :map
+  defp coerce_placement_atom(p) when p in [:custom, "custom"], do: :custom
+  defp coerce_placement_atom(_), do: :dashboard
+
+  defp apply_orphans_cnpg(orphans, pack_id) do
     Enum.reduce_while(orphans, :ok, fn orphan, :ok ->
       res =
         case {orphan.kind, orphan.action} do
@@ -1286,6 +1695,12 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
           {:dashboard, :delete_orphan} ->
             delete_dashboard_cnpg(orphan.slug)
+
+          {:dashboard_package, :detach_orphan} ->
+            detach_dashboard_package_cnpg(orphan.route_slug, pack_id)
+
+          {:dashboard_package, :delete_orphan} ->
+            delete_dashboard_package_cnpg(orphan.route_slug, pack_id)
         end
 
       case res do
@@ -1293,6 +1708,51 @@ defmodule ServiceRadar.Catalog.Reconciler do
         {:error, err} -> {:halt, {:error, err}}
       end
     end)
+  end
+
+  defp detach_dashboard_package_cnpg(route_slug, pack_id) do
+    case lookup_existing_dashboard_instance_cnpg(route_slug) do
+      %DashboardInstance{} = inst ->
+        sp_meta = get_solution_pack_meta(inst)
+
+        if is_map(sp_meta) and sp_meta["pack_id"] == pack_id do
+          existing_meta = stringify_flat_map(field_val(inst, :metadata) || %{})
+          updated_sp = Map.put(sp_meta, "managed", false)
+          merged_meta = Map.put(existing_meta, "solution_pack", updated_sp)
+
+          inst
+          |> Ash.Changeset.for_update(:update, %{metadata: merged_meta}, actor: @reconciler_actor)
+          |> Ash.update(actor: @reconciler_actor)
+          |> case do
+            {:ok, _} -> :ok
+            {:error, err} -> {:error, err}
+          end
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp delete_dashboard_package_cnpg(route_slug, pack_id) do
+    case lookup_existing_dashboard_instance_cnpg(route_slug) do
+      %DashboardInstance{} = inst ->
+        sp_meta = get_solution_pack_meta(inst)
+
+        if is_map(sp_meta) and sp_meta["pack_id"] == pack_id do
+          case Ash.destroy(inst, actor: @reconciler_actor) do
+            :ok -> :ok
+            {:error, err} -> {:error, err}
+          end
+        else
+          :ok
+        end
+
+      _ ->
+        :ok
+    end
   end
 
   defp detach_check_cnpg(slug) do
@@ -1390,6 +1850,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
          existing_pack,
          resolved_config,
          bindings,
+         dashboard_package_plans,
          source,
          caller_actor
        ) do
@@ -1401,7 +1862,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
         Enum.map(manifest["resources"]["rules"] || [], fn r ->
           %{"kind" => r["kind"], "name" => r["name"]}
         end),
-      "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"])
+      "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"]),
+      "dashboard_packages" =>
+        Enum.map(dashboard_package_plans, fn dp ->
+          %{"dashboard_id" => dp.dashboard_id, "route_slug" => dp.route_slug}
+        end)
     }
 
     source_type = coerce_source_type(Map.get(source, "source_type"))
@@ -1489,8 +1954,17 @@ defmodule ServiceRadar.Catalog.Reconciler do
       |> apply_mem_checks(plan.checks, bindings)
       |> apply_mem_rules(plan.rules)
       |> apply_mem_dashboards(plan.dashboards)
-      |> apply_mem_orphans(plan.orphans)
-      |> apply_mem_installed_pack(manifest, existing_pack, resolved_config, bindings, source, now)
+      |> apply_mem_dashboard_packages(plan.dashboard_packages)
+      |> apply_mem_orphans(plan.orphans, manifest["id"])
+      |> apply_mem_installed_pack(
+        manifest,
+        existing_pack,
+        resolved_config,
+        bindings,
+        plan.dashboard_packages,
+        source,
+        now
+      )
     end)
 
     installed_pack = Agent.get(store, &get_in(&1, [:packs, manifest["id"]]))
@@ -1557,7 +2031,55 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end)
   end
 
-  defp apply_mem_orphans(state, orphans) do
+  defp apply_mem_dashboard_packages(state, dashboard_package_plans) do
+    Enum.reduce(dashboard_package_plans, state, fn item, acc ->
+      case item.action do
+        :create ->
+          rec = %{
+            id: Ash.UUIDv7.generate(),
+            dashboard_package_id: item.target["dashboard_package_id"],
+            dashboard_id: item.target["dashboard_id"],
+            route_slug: item.route_slug,
+            name: item.target["name"],
+            placement: coerce_placement_atom(item.target["placement"]),
+            enabled: true,
+            is_default: false,
+            visibility: :public,
+            owner_id: nil,
+            settings: item.target["settings"] || %{},
+            metadata: %{"solution_pack" => item.target["solution_pack"]}
+          }
+
+          Map.update(acc, :dashboard_instances, %{item.route_slug => rec}, fn map ->
+            Map.put(map, item.route_slug, rec)
+          end)
+
+        act when act in [:update, :reset_to_upstream] ->
+          existing = item.existing || %{}
+          existing_meta = stringify_flat_map(field_val(existing, :metadata) || %{})
+          merged_meta = Map.put(existing_meta, "solution_pack", item.target["solution_pack"])
+
+          rec =
+            existing
+            |> Map.put(:dashboard_package_id, item.target["dashboard_package_id"])
+            |> Map.put(:dashboard_id, item.target["dashboard_id"])
+            |> Map.put(:name, item.target["name"])
+            |> Map.put(:placement, coerce_placement_atom(item.target["placement"]))
+            |> Map.put(:enabled, true)
+            |> Map.put(:settings, item.target["settings"] || %{})
+            |> Map.put(:metadata, merged_meta)
+
+          Map.update(acc, :dashboard_instances, %{item.route_slug => rec}, fn map ->
+            Map.put(map, item.route_slug, rec)
+          end)
+
+        _ ->
+          acc
+      end
+    end)
+  end
+
+  defp apply_mem_orphans(state, orphans, pack_id) do
     Enum.reduce(orphans, state, fn orphan, acc ->
       case {orphan.kind, orphan.action} do
         {:check, :detach_orphan} ->
@@ -1581,8 +2103,53 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
         {:dashboard, :delete_orphan} ->
           update_in(acc, [:dashboards], &Map.delete(&1 || %{}, orphan.slug))
+
+        {:dashboard_package, :detach_orphan} ->
+          detach_mem_dashboard_package(acc, orphan.route_slug, pack_id)
+
+        {:dashboard_package, :delete_orphan} ->
+          delete_mem_dashboard_package(acc, orphan.route_slug, pack_id)
       end
     end)
+  end
+
+  defp detach_mem_dashboard_package(state, route_slug, pack_id) do
+    instances = Map.get(state, :dashboard_instances, %{})
+
+    case Map.get(instances, route_slug) do
+      inst when is_map(inst) ->
+        sp_meta = get_solution_pack_meta(inst)
+
+        if is_map(sp_meta) and sp_meta["pack_id"] == pack_id do
+          existing_meta = stringify_flat_map(field_val(inst, :metadata) || %{})
+          updated_sp = Map.put(sp_meta, "managed", false)
+          updated = Map.put(inst, :metadata, Map.put(existing_meta, "solution_pack", updated_sp))
+          Map.put(state, :dashboard_instances, Map.put(instances, route_slug, updated))
+        else
+          state
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  defp delete_mem_dashboard_package(state, route_slug, pack_id) do
+    instances = Map.get(state, :dashboard_instances, %{})
+
+    case Map.get(instances, route_slug) do
+      inst when is_map(inst) ->
+        sp_meta = get_solution_pack_meta(inst)
+
+        if is_map(sp_meta) and sp_meta["pack_id"] == pack_id do
+          Map.put(state, :dashboard_instances, Map.delete(instances, route_slug))
+        else
+          state
+        end
+
+      _ ->
+        state
+    end
   end
 
   defp apply_mem_installed_pack(
@@ -1591,6 +2158,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
          existing_pack,
          resolved_config,
          bindings,
+         dashboard_package_plans,
          source,
          now
        ) do
@@ -1600,7 +2168,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
         Enum.map(manifest["resources"]["rules"] || [], fn r ->
           %{"kind" => r["kind"], "name" => r["name"]}
         end),
-      "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"])
+      "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"]),
+      "dashboard_packages" =>
+        Enum.map(dashboard_package_plans, fn dp ->
+          %{"dashboard_id" => dp.dashboard_id, "route_slug" => dp.route_slug}
+        end)
     }
 
     pack_rec = %{
@@ -1766,6 +2338,41 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
+  defp lookup_existing_dashboard_instance(route_slug, opts) do
+    case Keyword.get(opts, :dashboard_instances_loader) do
+      loader when is_function(loader, 1) ->
+        loader.(route_slug)
+
+      _ ->
+        case Keyword.get(opts, :state_store) do
+          store when is_pid(store) ->
+            Agent.get(store, fn state ->
+              state
+              |> Map.get(:dashboard_instances, %{})
+              |> Map.get(route_slug)
+            end)
+
+          _ ->
+            if is_pid(Process.whereis(Repo)) do
+              lookup_existing_dashboard_instance_cnpg(route_slug)
+            end
+        end
+    end
+  end
+
+  defp lookup_existing_dashboard_instance_cnpg(route_slug) do
+    DashboardInstance
+    |> Ash.Query.for_read(:read, %{}, actor: @reconciler_actor)
+    |> Ash.Query.filter(route_slug == ^route_slug)
+    |> Ash.Query.load(:dashboard_package)
+    |> Ash.Query.limit(1)
+    |> Ash.read_one(actor: @reconciler_actor)
+    |> case do
+      {:ok, row} -> row
+      _ -> nil
+    end
+  end
+
   defp enforce_dependencies(%{ready?: true}, _dry_run?, _opts), do: :ok
   defp enforce_dependencies(_dep_report, true, _opts), do: :ok
 
@@ -1773,12 +2380,26 @@ defmodule ServiceRadar.Catalog.Reconciler do
     if Keyword.get(opts, :install_paused, false) == true do
       :ok
     else
-      unsatisfied =
-        Enum.filter(dep_report.dependencies, fn d ->
-          d.required and d.status != :satisfied
-        end)
+      unsatisfied_plugins =
+        dep_report
+        |> Map.get(:dependencies, [])
+        |> Enum.filter(fn d -> d.required and d.status != :satisfied end)
 
-      {:error, {:unsatisfied_plugin_dependencies, unsatisfied}}
+      unsatisfied_dashboards =
+        dep_report
+        |> Map.get(:dashboard_dependencies, [])
+        |> Enum.filter(fn d -> d.required and d.status != :satisfied end)
+
+      cond do
+        unsatisfied_plugins != [] ->
+          {:error, {:unsatisfied_plugin_dependencies, unsatisfied_plugins}}
+
+        unsatisfied_dashboards != [] ->
+          {:error, {:unsatisfied_dashboard_package_dependencies, unsatisfied_dashboards}}
+
+        true ->
+          :ok
+      end
     end
   end
 

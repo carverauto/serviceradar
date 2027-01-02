@@ -88,21 +88,130 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
   Scans an entire pack file tree (`%{relative_path => binary_or_decoded_map}`) and
   returns `:ok` or `{:error, [violation()]}` identifying every offending file and
   JSON path.
+
+  Options:
+  - `:skip_raw_scan_paths` -- list or `MapSet` of safe `dashboard_packages/`
+    renderer paths (`.js`, `.mjs`, `.wasm`) excluded from raw-string heuristic
+    scanning. JSON files (including `dashboard_packages/<slug>/manifest.json`)
+    are never skipped. When omitted, digest-verified `renderer_file` paths
+    declared in root `manifest.json`'s `resources.dashboard_packages` are
+    automatically excluded from raw-string scanning.
   """
-  @spec validate_pack_tree(map()) :: :ok | {:error, [violation()]}
-  def validate_pack_tree(file_map) when is_map(file_map) do
+  @spec validate_pack_tree(map(), keyword()) :: :ok | {:error, [violation()]}
+  def validate_pack_tree(file_map, opts \\ []) when is_map(file_map) and is_list(opts) do
+    skip_paths = build_skip_raw_scan_paths(file_map, opts)
+
     violations =
       file_map
       |> Enum.sort_by(fn {path, _} -> to_string(path) end)
       |> Enum.flat_map(fn {raw_path, content} ->
         path = to_string(raw_path)
-        scan_pack_entry(path, content)
+
+        if MapSet.member?(skip_paths, path) and is_binary(content) do
+          []
+        else
+          scan_pack_entry(path, content)
+        end
       end)
 
     case violations do
       [] -> :ok
       list -> {:error, list}
     end
+  end
+
+  defp build_skip_raw_scan_paths(file_map, opts) do
+    explicit =
+      opts
+      |> Keyword.get(:skip_raw_scan_paths, [])
+      |> Enum.map(&to_string/1)
+      |> Enum.filter(&safe_dashboard_renderer_path?/1)
+      |> MapSet.new()
+
+    derived = derive_verified_renderer_paths(file_map)
+    MapSet.union(explicit, derived)
+  end
+
+  defp derive_verified_renderer_paths(file_map) do
+    manifest =
+      case Map.get(file_map, "manifest.json") do
+        %{} = map ->
+          map
+
+        bytes when is_binary(bytes) ->
+          case Jason.decode(bytes) do
+            {:ok, %{} = map} -> map
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+
+    entries =
+      case manifest do
+        %{"resources" => %{"dashboard_packages" => list}} when is_list(list) -> list
+        _ -> []
+      end
+
+    Enum.reduce(entries, MapSet.new(), fn entry, acc ->
+      with %{"manifest_file" => manifest_file, "renderer_file" => renderer_file} <- entry,
+           true <- safe_dashboard_manifest_path?(manifest_file),
+           true <- safe_dashboard_renderer_path?(renderer_file),
+           renderer_bytes when is_binary(renderer_bytes) <- Map.get(file_map, renderer_file),
+           true <- renderer_digest_matches_manifest?(file_map, manifest_file, renderer_bytes) do
+        MapSet.put(acc, renderer_file)
+      else
+        _ -> acc
+      end
+    end)
+  end
+
+  defp renderer_digest_matches_manifest?(file_map, manifest_file, renderer_bytes) do
+    expected =
+      case Map.get(file_map, manifest_file) do
+        %{"renderer" => %{"sha256" => sha}} when is_binary(sha) ->
+          sha
+
+        bytes when is_binary(bytes) ->
+          case Jason.decode(bytes) do
+            {:ok, %{"renderer" => %{"sha256" => sha}}} when is_binary(sha) -> sha
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+
+    if is_binary(expected) do
+      actual = :sha256 |> :crypto.hash(renderer_bytes) |> Base.encode16(case: :lower)
+      String.downcase(expected) == actual
+    else
+      false
+    end
+  end
+
+  defp safe_dashboard_manifest_path?(path) when is_binary(path) do
+    safe_dashboard_package_path?(path) and String.ends_with?(String.downcase(path), ".json")
+  end
+
+  defp safe_dashboard_manifest_path?(_), do: false
+
+  defp safe_dashboard_renderer_path?(path) when is_binary(path) do
+    safe_dashboard_package_path?(path) and
+      String.ends_with?(String.downcase(path), [".js", ".mjs", ".wasm"])
+  end
+
+  defp safe_dashboard_renderer_path?(_), do: false
+
+  defp safe_dashboard_package_path?(path) do
+    segments = String.split(path, "/")
+
+    String.starts_with?(path, "dashboard_packages/") and
+      not String.contains?(path, ["\\", <<0>>]) and
+      not String.ends_with?(path, "/") and
+      length(segments) >= 2 and
+      Enum.all?(segments, &(&1 != "" and &1 not in [".", ".."]))
   end
 
   @doc """

@@ -197,7 +197,10 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
         ],
         last_install_params: nil,
         last_push: nil,
-        last_pull: nil
+        last_pull: nil,
+        last_dep_check_input: nil,
+        dashboard_dep_status: :missing,
+        stage_calls: 0
       }
     end
 
@@ -232,14 +235,60 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       }
     end
 
-    def check_dependencies(deps, _opts) do
+    def check_dependencies(manifest_or_deps, _opts) do
+      update_state(&Map.put(&1, :last_dep_check_input, manifest_or_deps))
+
+      plugin_deps =
+        cond do
+          is_list(manifest_or_deps) -> manifest_or_deps
+          is_map(manifest_or_deps) -> List.wrap(manifest_or_deps["plugin_dependencies"])
+          true -> []
+        end
+
+      bundled_dash_pkgs =
+        case manifest_or_deps do
+          %{"resources" => %{"dashboard_packages" => list}} when is_list(list) -> list
+          _ -> []
+        end
+
+      dash_status = state().dashboard_dep_status
+
+      dash_results =
+        Enum.map(bundled_dash_pkgs, fn pkg ->
+          matched_id =
+            if dash_status == :missing,
+              do: nil,
+              else: "00000000-0000-4000-8000-000000000977"
+
+          %{
+            dashboard_id: pkg["dashboard_id"],
+            version_constraint: "== #{pkg["version"]}",
+            required: Map.get(pkg, "required", true) != false,
+            bundled?: true,
+            manifest_file: pkg["manifest_file"],
+            renderer_file: pkg["renderer_file"],
+            route_slug: pkg["route_slug"],
+            placement: pkg["placement"] || "dashboard",
+            name: pkg["name"],
+            settings: pkg["settings"] || %{},
+            status: dash_status,
+            matched_package_id: matched_id,
+            matched_version: if(dash_status == :missing, do: nil, else: pkg["version"]),
+            review_path: if(dash_status == :satisfied, do: nil, else: "/settings/dashboards/packages"),
+            message: "Dashboard package status: #{dash_status}"
+          }
+        end)
+
+      ready? = not Enum.any?(dash_results, &(&1.required and &1.status != :satisfied))
+
       {:ok,
        %{
-         ready?: true,
-         blocking_count: 0,
+         ready?: ready?,
+         blocking_count: if(ready?, do: 0, else: length(dash_results)),
          review_path: "/settings/agents/plugins",
+         dashboard_review_path: "/settings/dashboards/packages",
          dependencies:
-           Enum.map(deps, fn dep ->
+           Enum.map(plugin_deps, fn dep ->
              %{
                package_id: dep["package_id"],
                version_constraint: dep["version_constraint"],
@@ -249,7 +298,39 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
                review_path: nil,
                message: "Approved Wasm plugin satisfies constraint"
              }
-           end)
+           end),
+         dashboard_dependencies: dash_results
+       }}
+    end
+
+    def stage_dashboard_packages(slug, _opts) do
+      update_state(fn st ->
+        st
+        |> Map.update!(:stage_calls, &(&1 + 1))
+        |> Map.put(:dashboard_dep_status, :staged_approval_required)
+      end)
+
+      {:ok, dep_report} =
+        case get_pack(slug, []) do
+          {:ok, pack} -> check_dependencies(pack["manifest"] || pack, [])
+          _ -> check_dependencies([], [])
+        end
+
+      {:ok,
+       %{
+         pack_id: "io.example.#{slug}",
+         pack_version: "0.1.0",
+         staged: [
+           %{
+             id: "00000000-0000-4000-8000-000000000977",
+             dashboard_id: "io.example.ops-dashboard",
+             version: "0.1.0",
+             status: :staged,
+             verification_status: "verified",
+             result: :written
+           }
+         ],
+         dependency_report: dep_report
        }}
     end
 
@@ -290,6 +371,18 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
              slug: "storage-and-nvr-overview",
              action: :upgrade,
              diverged?: false
+           }
+         ],
+         dashboard_packages: [
+           %{
+             key: "dashboard_package:example-ops",
+             kind: :dashboard_package,
+             dashboard_id: "io.example.ops-dashboard",
+             dashboard_package_id: "00000000-0000-4000-8000-000000000977",
+             route_slug: "example-ops",
+             action: :create,
+             diverged?: false,
+             target: %{"route_slug" => "example-ops", "dashboard_id" => "io.example.ops-dashboard"}
            }
          ]
        }}
@@ -530,6 +623,107 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       assert saved["decisions"]["check:storage-entitlement-utilization"] == "reset_to_upstream"
     end
 
+    test "Step 2 stages bundled dashboard packages, shows review link, rechecks, and Step 3 previews dashboard_package rows" do
+      bundled_entry = %{
+        "dashboard_id" => "io.example.ops-dashboard",
+        "version" => "0.1.0",
+        "manifest_file" => "dashboard_packages/example/manifest.json",
+        "renderer_file" => "dashboard_packages/example/renderer.js",
+        "route_slug" => "example-ops",
+        "placement" => "dashboard"
+      }
+
+      bundled_pack = %{
+        "id" => "io.example.bundled-dash",
+        "slug" => "bundled-dash",
+        "name" => "Bundled Dashboard Pack",
+        "version" => "0.1.0",
+        "author" => "Example",
+        "description" => "Pack carrying a bundled browser module dashboard.",
+        "categories" => ["Infrastructure"],
+        "source_type" => "builtin",
+        "installed" => false,
+        "counts" => %{"checks" => 0, "rules" => 0, "dashboards" => 0, "dashboard_packages" => 1},
+        "config" => [],
+        "credential_slots" => [],
+        "plugin_dependencies" => [],
+        "dashboard_package_dependencies" => [],
+        "bundled_dashboard_packages" => [bundled_entry],
+        "manifest" => %{
+          "pack_format_version" => 1,
+          "id" => "io.example.bundled-dash",
+          "slug" => "bundled-dash",
+          "plugin_dependencies" => [],
+          "dashboard_package_dependencies" => [],
+          "resources" => %{"dashboard_packages" => [bundled_entry]}
+        }
+      }
+
+      CatalogStub.update_state(&Map.update!(&1, :packs, fn packs -> [bundled_pack | packs] end))
+
+      # User lacking dashboards.packages.publish cannot see or trigger staging
+      install_only_socket = mount_connected(scope_with_permissions(["catalog.view", "catalog.packs.install"]))
+      assert render_html(install_only_socket) =~ "1 dashboard packages"
+
+      {:noreply, install_only_socket} =
+        CatalogLive.handle_event("open_install_wizard", %{"slug" => "bundled-dash"}, install_only_socket)
+
+      {:noreply, install_only_socket} = CatalogLive.handle_event("wizard_next_step", %{}, install_only_socket)
+      denied_html = render_html(install_only_socket)
+      assert denied_html =~ "wizard-dashboard-dependencies-section"
+      assert denied_html =~ "io.example.ops-dashboard"
+      assert denied_html =~ "/settings/dashboards/packages"
+      refute denied_html =~ "wizard-stage-dashboard-packages-btn"
+
+      {:noreply, install_only_socket} = CatalogLive.handle_event("stage_dashboard_packages", %{}, install_only_socket)
+      assert CatalogStub.state().stage_calls == 0
+      assert Phoenix.Flash.get(install_only_socket.assigns.flash, :error) =~ "dashboards.packages.publish"
+
+      # User with both permissions sees and can trigger staging, then recheck
+      socket = mount_connected(full_catalog_scope())
+      {:noreply, socket} = CatalogLive.handle_event("open_install_wizard", %{"slug" => "bundled-dash"}, socket)
+      {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
+
+      # Full manifest map (including resources.dashboard_packages) was passed to check_dependencies
+      assert %{
+               "resources" => %{"dashboard_packages" => [^bundled_entry]},
+               "plugin_dependencies" => [],
+               "dashboard_package_dependencies" => []
+             } = CatalogStub.state().last_dep_check_input
+
+      step2_html = render_html(socket)
+      assert step2_html =~ "wizard-stage-dashboard-packages-btn"
+      assert step2_html =~ "wizard-recheck-dependencies-btn"
+      assert step2_html =~ "Bundled"
+
+      {:noreply, socket} = CatalogLive.handle_event("stage_dashboard_packages", %{}, socket)
+      assert CatalogStub.state().stage_calls == 1
+      staged_html = render_html(socket)
+      assert staged_html =~ "Staged — Admin Approval Required"
+      assert staged_html =~ "/settings/dashboards/packages/00000000-0000-4000-8000-000000000977"
+      refute staged_html =~ "wizard-stage-dashboard-packages-btn"
+
+      # Simulate admin enabling package in another tab, then clicking Recheck Dependencies
+      CatalogStub.update_state(&Map.put(&1, :dashboard_dep_status, :satisfied))
+      {:noreply, socket} = CatalogLive.handle_event("recheck_dependencies", %{}, socket)
+      assert socket.assigns.wizard.dependency_report.ready? == true
+      assert render_html(socket) =~ "Satisfied"
+
+      # Step 3 previews dashboard_package row with route_slug and dashboard_id
+      {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
+      step3_doc = socket |> render_html() |> LazyHTML.from_fragment()
+
+      [pkg_row] =
+        step3_doc
+        |> LazyHTML.query(~s([data-resource-key="dashboard_package:example-ops"]))
+        |> Enum.to_list()
+
+      pkg_text = LazyHTML.text(pkg_row)
+      assert pkg_text =~ "dashboard_package"
+      assert pkg_text =~ "example-ops (io.example.ops-dashboard)"
+      assert pkg_text =~ "create"
+    end
+
     test "hides Create Credential in Settings link when a pack has no credential slots" do
       socket = mount_connected(full_catalog_scope())
 
@@ -693,6 +887,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
     scope_with_permissions([
       "catalog.view",
       "catalog.packs.install",
+      "dashboards.packages.publish",
       "catalog.packs.export",
       "catalog.repositories.manage",
       "catalog.gitops.sync"

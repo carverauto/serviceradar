@@ -15,6 +15,8 @@ import {scanRawTextSecrets, validateSecretFree} from "./secret_free.js"
 import {validateSvgContent} from "./svg.js"
 
 const REVERSE_DNS_ID_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)+$/
+const DASHBOARD_PACKAGE_ID_REGEX = /^[a-z][a-z0-9_.-]*\.[a-z0-9_.-]+$/
+const DASHBOARD_ROUTE_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{1,62}$/
 const PACK_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CHECK_SLUG_REGEX = /^[a-z0-9][a-z0-9._-]{0,126}$/
 const DASHBOARD_SLUG_REGEX = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
@@ -22,6 +24,7 @@ const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/
 const CONFIG_KEY_REGEX = /^[a-zA-Z][a-zA-Z0-9_]{0,126}$/
 const SLOT_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,126}$/
+const ALLOWED_DASHBOARD_PLACEMENTS = new Set(["dashboard", "map", "custom"])
 
 const ALLOWED_CONFIG_TYPES = new Set([
   "string",
@@ -105,6 +108,7 @@ export interface ValidatedPackResult {
     checks: number
     rules: number
     dashboards: number
+    dashboard_packages: number
   }
 }
 
@@ -457,6 +461,42 @@ export function validatePackFiles(
     }
   }
 
+  // 5b. Dashboard package dependencies
+  const seenDashboardRouteSlugs = new Set<string>()
+  if (manifestRaw.dashboard_package_dependencies !== undefined) {
+    if (!Array.isArray(manifestRaw.dashboard_package_dependencies)) {
+      issues.push({
+        file: "manifest.json",
+        path: "$.dashboard_package_dependencies",
+        code: "invalid_dashboard_package_dependencies",
+        message: "manifest.dashboard_package_dependencies must be an array",
+      })
+    } else {
+      manifestRaw.dashboard_package_dependencies.forEach((dep, idx) => {
+        const depPath = `$.dashboard_package_dependencies[${idx}]`
+        if (!isPlainObject(dep)) {
+          issues.push({
+            file: "manifest.json",
+            path: depPath,
+            code: "invalid_dashboard_package_dependency",
+            message: "dashboard_package_dependencies entry must be an object",
+          })
+          return
+        }
+        validateDashboardPackageId(dep.dashboard_id, `${depPath}.dashboard_id`, issues)
+        if (typeof dep.version_constraint !== "string" || dep.version_constraint.trim() === "") {
+          issues.push({
+            file: "manifest.json",
+            path: `${depPath}.version_constraint`,
+            code: "missing_dashboard_version_constraint",
+            message: "dashboard_package_dependencies.version_constraint must be a non-empty string",
+          })
+        }
+        validateDashboardPackagePlacement(dep, depPath, seenDashboardRouteSlugs, issues)
+      })
+    }
+  }
+
   // 6. Resources inventory
   const declaredCheckFiles = new Map<string, {slug: string; index: number}>()
   const declaredRuleFiles = new Map<
@@ -464,6 +504,14 @@ export function validatePackFiles(
     {kind: string; name: string; install_state?: string; index: number}
   >()
   const declaredDashboardFiles = new Map<string, {slug: string; index: number}>()
+  const declaredDashboardPackages: Array<{
+    dashboardId: string
+    version: string
+    manifestFile: string
+    rendererFile: string
+    index: number
+  }> = []
+  const declaredDashboardPackageFiles = new Set<string>()
 
   if (!isPlainObject(manifestRaw.resources)) {
     issues.push({
@@ -637,6 +685,110 @@ export function validatePackFiles(
         }
       })
     }
+
+    const dashboardPackagesList = res.dashboard_packages ?? []
+    if (!Array.isArray(dashboardPackagesList)) {
+      issues.push({
+        file: "manifest.json",
+        path: "$.resources.dashboard_packages",
+        code: "invalid_resources_dashboard_packages",
+        message: "manifest.resources.dashboard_packages must be an array",
+      })
+    } else {
+      const seenPackageVersions = new Set<string>()
+      dashboardPackagesList.forEach((item, idx) => {
+        const p = `$.resources.dashboard_packages[${idx}]`
+        if (!isPlainObject(item)) {
+          issues.push({
+            file: "manifest.json",
+            path: p,
+            code: "invalid_dashboard_package_ref",
+            message: "dashboard_packages entry must be an object",
+          })
+          return
+        }
+
+        const dashboardIdOk = validateDashboardPackageId(
+          item.dashboard_id,
+          `${p}.dashboard_id`,
+          issues,
+        )
+        const versionOk =
+          typeof item.version === "string" && SEMVER_REGEX.test(item.version)
+        if (!versionOk) {
+          issues.push({
+            file: "manifest.json",
+            path: `${p}.version`,
+            code: "invalid_dashboard_package_version",
+            message: `dashboard_packages.version ${JSON.stringify(item.version)} must be a valid SemVer string`,
+          })
+        }
+
+        if (dashboardIdOk && versionOk) {
+          const idVerKey = `${String(item.dashboard_id)}@${String(item.version)}`
+          if (seenPackageVersions.has(idVerKey)) {
+            issues.push({
+              file: "manifest.json",
+              path: p,
+              code: "duplicate_dashboard_package",
+              message: `duplicate bundled dashboard package "${idVerKey}" in manifest.resources.dashboard_packages`,
+            })
+          } else {
+            seenPackageVersions.add(idVerKey)
+          }
+        }
+
+        const manifestFileOk = isSafeDashboardPackagePath(item.manifest_file, [".json"])
+        if (!manifestFileOk) {
+          issues.push({
+            file: "manifest.json",
+            path: `${p}.manifest_file`,
+            code: "invalid_dashboard_package_manifest_path",
+            message: `dashboard_packages.manifest_file ${JSON.stringify(item.manifest_file)} must be a safe relative path under "dashboard_packages/" ending in .json`,
+          })
+        } else if (declaredDashboardPackageFiles.has(item.manifest_file)) {
+          issues.push({
+            file: "manifest.json",
+            path: `${p}.manifest_file`,
+            code: "duplicate_resource_file",
+            message: `duplicate dashboard package file "${item.manifest_file}" in manifest.resources.dashboard_packages`,
+          })
+        } else {
+          declaredDashboardPackageFiles.add(item.manifest_file)
+        }
+
+        const rendererFileOk = isSafeDashboardPackagePath(item.renderer_file, [".js", ".mjs", ".wasm"])
+        if (!rendererFileOk) {
+          issues.push({
+            file: "manifest.json",
+            path: `${p}.renderer_file`,
+            code: "invalid_dashboard_package_renderer_path",
+            message: `dashboard_packages.renderer_file ${JSON.stringify(item.renderer_file)} must be a safe relative path under "dashboard_packages/" ending in .js, .mjs, or .wasm`,
+          })
+        } else if (declaredDashboardPackageFiles.has(item.renderer_file)) {
+          issues.push({
+            file: "manifest.json",
+            path: `${p}.renderer_file`,
+            code: "duplicate_resource_file",
+            message: `duplicate dashboard package file "${item.renderer_file}" in manifest.resources.dashboard_packages`,
+          })
+        } else {
+          declaredDashboardPackageFiles.add(item.renderer_file)
+        }
+
+        validateDashboardPackagePlacement(item, p, seenDashboardRouteSlugs, issues)
+
+        if (dashboardIdOk && versionOk && manifestFileOk && rendererFileOk) {
+          declaredDashboardPackages.push({
+            dashboardId: String(item.dashboard_id),
+            version: String(item.version),
+            manifestFile: String(item.manifest_file),
+            rendererFile: String(item.renderer_file),
+            index: idx,
+          })
+        }
+      })
+    }
   }
 
   // 7. File layout, unlisted-file guard, and SHA-256 `manifest.files` verification
@@ -679,6 +831,17 @@ export function validatePackFiles(
       }
       continue
     }
+    if (relPath.startsWith("dashboard_packages/")) {
+      if (!declaredDashboardPackageFiles.has(relPath)) {
+        issues.push({
+          file: relPath,
+          path: "$",
+          code: "unlisted_file",
+          message: `dashboard package file "${relPath}" is not declared in manifest.resources.dashboard_packages`,
+        })
+      }
+      continue
+    }
     if (relPath.startsWith("assets/")) {
       continue
     }
@@ -686,7 +849,7 @@ export function validatePackFiles(
       file: relPath,
       path: "$",
       code: "unlisted_file",
-      message: `unexpected file "${relPath}" outside allowed pack directories (README.md, checks/, rules/, dashboards/, assets/)`,
+      message: `unexpected file "${relPath}" outside allowed pack directories (README.md, checks/, rules/, dashboards/, dashboard_packages/, assets/)`,
     })
   }
 
@@ -822,6 +985,11 @@ export function validatePackFiles(
     validateDashboardFile(buf, dashFile, meta.slug, declaredConfigKeys, issues)
   }
 
+  // 12. Validate declared bundled SDK dashboard packages
+  for (const pkg of declaredDashboardPackages) {
+    validateBundledDashboardPackage(pkg, files, issues)
+  }
+
   if (issues.length > 0) {
     return {ok: false, issues}
   }
@@ -836,8 +1004,263 @@ export function validatePackFiles(
         checks: declaredCheckFiles.size,
         rules: declaredRuleFiles.size,
         dashboards: declaredDashboardFiles.size,
+        dashboard_packages: declaredDashboardPackages.length,
       },
     },
+  }
+}
+
+function isSafeDashboardPackagePath(value: unknown, extensions: string[]): value is string {
+  if (typeof value !== "string" || value.trim() === "") return false
+  if (!value.startsWith("dashboard_packages/")) return false
+  if (value.includes("\\") || value.includes("\0") || value.startsWith("/")) return false
+  const segments = value.split("/")
+  if (segments.length < 2) return false
+  if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) return false
+  return extensions.some((ext) => value.endsWith(ext))
+}
+
+function validateDashboardPackageId(
+  value: unknown,
+  path: string,
+  issues: PackValidationIssue[],
+): boolean {
+  if (typeof value !== "string" || !DASHBOARD_PACKAGE_ID_REGEX.test(value)) {
+    issues.push({
+      file: "manifest.json",
+      path,
+      code: "invalid_dashboard_id",
+      message: `dashboard_id ${JSON.stringify(value)} must be a reverse-DNS string (e.g. "io.serviceradar.example-dashboard")`,
+    })
+    return false
+  }
+  return true
+}
+
+function validateDashboardPackagePlacement(
+  entry: Record<string, unknown>,
+  path: string,
+  seenRouteSlugs: Set<string>,
+  issues: PackValidationIssue[],
+): void {
+  if (entry.required !== undefined && typeof entry.required !== "boolean") {
+    issues.push({
+      file: "manifest.json",
+      path: `${path}.required`,
+      code: "invalid_dashboard_package_required",
+      message: "required must be a boolean when provided",
+    })
+  }
+
+  if (entry.route_slug !== undefined) {
+    if (typeof entry.route_slug !== "string" || !DASHBOARD_ROUTE_SLUG_REGEX.test(entry.route_slug)) {
+      issues.push({
+        file: "manifest.json",
+        path: `${path}.route_slug`,
+        code: "invalid_route_slug",
+        message: `route_slug ${JSON.stringify(entry.route_slug)} must match ^[a-z0-9][a-z0-9-]{1,62}$`,
+      })
+    } else if (seenRouteSlugs.has(entry.route_slug)) {
+      issues.push({
+        file: "manifest.json",
+        path: `${path}.route_slug`,
+        code: "duplicate_dashboard_route_slug",
+        message: `duplicate route_slug "${entry.route_slug}" across dashboard_package_dependencies and resources.dashboard_packages`,
+      })
+    } else {
+      seenRouteSlugs.add(entry.route_slug)
+    }
+  }
+
+  if (entry.placement !== undefined) {
+    if (typeof entry.placement !== "string" || !ALLOWED_DASHBOARD_PLACEMENTS.has(entry.placement)) {
+      issues.push({
+        file: "manifest.json",
+        path: `${path}.placement`,
+        code: "invalid_placement",
+        message: `placement ${JSON.stringify(entry.placement)} must be one of: dashboard, map, custom`,
+      })
+    }
+  }
+
+  if (entry.name !== undefined && (typeof entry.name !== "string" || entry.name.trim() === "")) {
+    issues.push({
+      file: "manifest.json",
+      path: `${path}.name`,
+      code: "invalid_string_field",
+      message: "name must be a non-empty string when provided",
+    })
+  }
+
+  if (entry.settings !== undefined && !isPlainObject(entry.settings)) {
+    issues.push({
+      file: "manifest.json",
+      path: `${path}.settings`,
+      code: "invalid_dashboard_package_settings",
+      message: "settings must be a JSON object when provided",
+    })
+  }
+}
+
+function validateBundledDashboardPackage(
+  pkg: {
+    dashboardId: string
+    version: string
+    manifestFile: string
+    rendererFile: string
+    index: number
+  },
+  files: Map<string, Buffer>,
+  issues: PackValidationIssue[],
+): void {
+  const manifestBuf = files.get(pkg.manifestFile)
+  if (!manifestBuf) {
+    issues.push({
+      file: "manifest.json",
+      path: `$.resources.dashboard_packages[${pkg.index}].manifest_file`,
+      code: "missing_resource_file",
+      message: `declared dashboard package manifest "${pkg.manifestFile}" does not exist`,
+    })
+  }
+
+  const rendererBuf = files.get(pkg.rendererFile)
+  if (!rendererBuf) {
+    issues.push({
+      file: "manifest.json",
+      path: `$.resources.dashboard_packages[${pkg.index}].renderer_file`,
+      code: "missing_resource_file",
+      message: `declared dashboard package renderer "${pkg.rendererFile}" does not exist`,
+    })
+  }
+
+  if (!manifestBuf) return
+
+  let doc: unknown
+  try {
+    doc = JSON.parse(manifestBuf.toString("utf8"))
+  } catch (err: any) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$",
+      code: "invalid_json",
+      message: `invalid JSON: ${err?.message || String(err)}`,
+    })
+    return
+  }
+
+  if (!isPlainObject(doc)) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$",
+      code: "invalid_dashboard_package_manifest",
+      message: "bundled dashboard package manifest must be a JSON object",
+    })
+    return
+  }
+
+  issues.push(...validateSecretFree(doc, pkg.manifestFile))
+
+  if (doc.id !== pkg.dashboardId) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.id",
+      code: "dashboard_package_id_mismatch",
+      message: `bundled manifest id ${JSON.stringify(doc.id)} does not match resources.dashboard_packages dashboard_id "${pkg.dashboardId}"`,
+    })
+  }
+
+  if (typeof doc.name !== "string" || doc.name.trim() === "") {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.name",
+      code: "missing_dashboard_package_name",
+      message: "bundled dashboard package manifest requires a non-empty name",
+    })
+  }
+
+  if (typeof doc.version !== "string" || !SEMVER_REGEX.test(doc.version)) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.version",
+      code: "invalid_dashboard_package_version",
+      message: `bundled manifest version ${JSON.stringify(doc.version)} must be a valid SemVer string`,
+    })
+  } else if (doc.version !== pkg.version) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.version",
+      code: "dashboard_package_version_mismatch",
+      message: `bundled manifest version "${doc.version}" does not match resources.dashboard_packages version "${pkg.version}"`,
+    })
+  }
+
+  if (!isPlainObject(doc.renderer)) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.renderer",
+      code: "missing_dashboard_package_renderer",
+      message: "bundled dashboard package manifest requires a renderer object",
+    })
+    return
+  }
+
+  const renderer = doc.renderer
+  const kind = renderer.kind
+  if (kind === "browser_module") {
+    if (renderer.interface_version !== "dashboard-browser-module-v1") {
+      issues.push({
+        file: pkg.manifestFile,
+        path: "$.renderer.interface_version",
+        code: "invalid_dashboard_renderer_interface",
+        message: `browser_module renderer requires interface_version "dashboard-browser-module-v1", got ${JSON.stringify(renderer.interface_version)}`,
+      })
+    }
+    if (renderer.trust !== "trusted") {
+      issues.push({
+        file: pkg.manifestFile,
+        path: "$.renderer.trust",
+        code: "invalid_dashboard_renderer_trust",
+        message: `browser_module renderer requires trust "trusted", got ${JSON.stringify(renderer.trust)}`,
+      })
+    }
+  } else if (kind === "browser_wasm") {
+    if (renderer.interface_version !== "dashboard-wasm-v1") {
+      issues.push({
+        file: pkg.manifestFile,
+        path: "$.renderer.interface_version",
+        code: "invalid_dashboard_renderer_interface",
+        message: `browser_wasm renderer requires interface_version "dashboard-wasm-v1", got ${JSON.stringify(renderer.interface_version)}`,
+      })
+    }
+  } else {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.renderer.kind",
+      code: "invalid_dashboard_renderer_kind",
+      message: `unsupported renderer.kind ${JSON.stringify(kind)}; expected "browser_module" or "browser_wasm"`,
+    })
+  }
+
+  if (typeof renderer.sha256 !== "string" || !SHA256_HEX_REGEX.test(renderer.sha256)) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.renderer.sha256",
+      code: "invalid_sha256_digest",
+      message: "renderer.sha256 must be a 64-character lowercase SHA-256 hex digest",
+    })
+    return
+  }
+
+  if (rendererBuf) {
+    const actualSha = sha256Hex(rendererBuf)
+    if (actualSha !== renderer.sha256) {
+      issues.push({
+        file: pkg.rendererFile,
+        path: "$.renderer.sha256",
+        code: "renderer_digest_mismatch",
+        message: `SHA-256 digest mismatch for "${pkg.rendererFile}": renderer.sha256 has ${renderer.sha256}, actual is ${actualSha}`,
+      })
+    }
   }
 }
 
@@ -1400,6 +1823,6 @@ export async function validateCommand(options: Record<string, unknown>): Promise
   }
 
   console.log(
-    `Pack is valid: ${String(manifest.id)}@${String(manifest.version)} (${resourceCounts.checks} checks, ${resourceCounts.rules} rules, ${resourceCounts.dashboards} dashboards, ${fileCount} files)`,
+    `Pack is valid: ${String(manifest.id)}@${String(manifest.version)} (${resourceCounts.checks} checks, ${resourceCounts.rules} rules, ${resourceCounts.dashboards} dashboards, ${resourceCounts.dashboard_packages} dashboard packages, ${fileCount} files)`,
   )
 }

@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
 
   attr :wizard, :map, required: true
   attr :credential_options, :map, required: true
+  attr :can_stage_dashboard_packages, :boolean, default: false
 
   def install_wizard_modal(assigns) do
     pack = assigns.wizard.pack
@@ -63,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
             :for={
               {num, label} <- [
                 {1, "1. Parameters"},
-                {2, "2. Credentials & Plugins"},
+                {2, "2. Credentials & Dependencies"},
                 {3, "3. Preview & Diff"},
                 {4, "4. Apply & Verify"}
               ]
@@ -98,6 +99,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
                 wizard={@wizard}
                 pack={@pack}
                 credential_options={@credential_options}
+                can_stage_dashboard_packages={@can_stage_dashboard_packages}
               />
             <% 3 -> %>
               <.step_three_preview_and_diff wizard={@wizard} pack={@pack} />
@@ -139,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
               variant="primary"
               phx-click="wizard_next_step"
             >
-              Next: Credentials & Plugins
+              Next: Credentials & Dependencies
             </.ui_button>
 
             <.ui_button
@@ -301,7 +303,12 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
 
   defp step_two_credentials_and_plugins(assigns) do
     slots = Map.get(assigns.pack, "credential_slots", [])
-    dep_report = assigns.wizard.dependency_report || %{ready?: true, dependencies: []}
+    dep_report = assigns.wizard.dependency_report || %{ready?: true, dependencies: [], dashboard_dependencies: []}
+    plugin_deps = Map.get(dep_report, :dependencies, [])
+    dashboard_deps = Map.get(dep_report, :dashboard_dependencies, [])
+    plugin_ready? = not Enum.any?(plugin_deps, &(&1.required and &1.status != :satisfied))
+    dashboard_ready? = not Enum.any?(dashboard_deps, &(&1.required and &1.status != :satisfied))
+    has_missing_bundled? = Enum.any?(dashboard_deps, &(&1.bundled? and &1.status == :missing))
     secrets = Map.get(assigns.credential_options, :secrets, [])
     rules = Map.get(assigns.credential_options, :rules, [])
     primary_slot = first_unbound_slot(slots, assigns.wizard.credential_bindings)
@@ -311,6 +318,11 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       assigns
       |> assign(:slots, slots)
       |> assign(:dep_report, dep_report)
+      |> assign(:plugin_deps, plugin_deps)
+      |> assign(:dashboard_deps, dashboard_deps)
+      |> assign(:plugin_ready?, plugin_ready?)
+      |> assign(:dashboard_ready?, dashboard_ready?)
+      |> assign(:has_missing_bundled?, has_missing_bundled?)
       |> assign(:secrets, secrets)
       |> assign(:rules, rules)
       |> assign(:create_credential_url, create_credential_url)
@@ -412,26 +424,38 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       </section>
 
       <section class="space-y-3">
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold text-sr-ink">Wasm Plugin Dependencies</h3>
-          <.ui_badge
-            variant={if(@dep_report.ready?, do: "success", else: "error")}
-            size="xs"
-          >
-            {if(@dep_report.ready?, do: "Ready", else: "Action Required")}
-          </.ui_badge>
+          <div class="flex items-center gap-2">
+            <.ui_button
+              :if={not @dep_report.ready?}
+              id="wizard-recheck-dependencies-btn"
+              type="button"
+              size="xs"
+              variant="outline"
+              phx-click="recheck_dependencies"
+            >
+              <.icon name="hero-arrow-path" class="size-3.5" /> Recheck Dependencies
+            </.ui_button>
+            <.ui_badge
+              variant={if(@plugin_ready?, do: "success", else: "error")}
+              size="xs"
+            >
+              {if(@plugin_ready?, do: "Ready", else: "Action Required")}
+            </.ui_badge>
+          </div>
         </div>
 
         <div
-          :if={@dep_report.dependencies == []}
+          :if={@plugin_deps == []}
           class="rounded-lg border border-sr-line bg-sr-subtle p-4 text-xs text-sr-muted"
         >
           Zero external Wasm plugin dependencies declared. Runs on built-in core evaluators and runner.
         </div>
 
-        <div :if={@dep_report.dependencies != []} class="space-y-2">
+        <div :if={@plugin_deps != []} class="space-y-2">
           <div
-            :for={dep <- @dep_report.dependencies}
+            :for={dep <- @plugin_deps}
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sr-line bg-sr-surface p-3 text-xs"
           >
             <div>
@@ -459,6 +483,74 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
                 class="font-medium text-sr-brand hover:underline"
               >
                 Review Plugins
+              </.link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="wizard-dashboard-dependencies-section" class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 class="text-sm font-semibold text-sr-ink">Dashboard Package Dependencies</h3>
+          <div class="flex items-center gap-2">
+            <.ui_button
+              :if={@has_missing_bundled? and @can_stage_dashboard_packages}
+              id="wizard-stage-dashboard-packages-btn"
+              type="button"
+              size="xs"
+              variant="primary"
+              phx-click="stage_dashboard_packages"
+            >
+              Stage Bundled Dashboards
+            </.ui_button>
+            <.ui_badge
+              variant={if(@dashboard_ready?, do: "success", else: "error")}
+              size="xs"
+            >
+              {if(@dashboard_ready?, do: "Ready", else: "Action Required")}
+            </.ui_badge>
+          </div>
+        </div>
+
+        <div
+          :if={@dashboard_deps == []}
+          class="rounded-lg border border-sr-line bg-sr-subtle p-4 text-xs text-sr-muted"
+        >
+          Zero SDK dashboard package dependencies declared.
+        </div>
+
+        <div :if={@dashboard_deps != []} class="space-y-2">
+          <div
+            :for={dep <- @dashboard_deps}
+            id={"wizard-dashboard-dep-#{slot_dom_id(dep.dashboard_id)}"}
+            data-role="dashboard-dependency-row"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sr-line bg-sr-surface p-3 text-xs"
+          >
+            <div class="space-y-0.5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono font-semibold text-sr-ink">
+                  {dep.dashboard_id} ({dep.version_constraint})
+                </span>
+                <.ui_badge :if={dep.bundled?} variant="info" size="xs">Bundled</.ui_badge>
+                <.ui_badge :if={dep.route_slug} variant="ghost" size="xs">
+                  /{dep.route_slug}
+                </.ui_badge>
+              </div>
+              <div class="text-sr-muted">{dep.message}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <.ui_badge
+                variant={dashboard_dep_badge_variant(dep.status)}
+                size="xs"
+              >
+                {dashboard_dep_status_label(dep.status)}
+              </.ui_badge>
+              <.link
+                :if={dep.review_path || dep.status != :satisfied}
+                navigate={dashboard_dep_review_href(dep)}
+                class="font-medium text-sr-brand hover:underline"
+              >
+                Review Packages
               </.link>
             </div>
           </div>
@@ -655,12 +747,20 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       |> Map.get(:dashboards, Map.get(plan, "dashboards", []))
       |> Enum.map(&format_plan_row("dashboard", &1))
 
-    checks ++ rules ++ dashboards
+    dashboard_packages =
+      plan
+      |> Map.get(:dashboard_packages, Map.get(plan, "dashboard_packages", []))
+      |> Enum.map(&format_plan_row("dashboard_package", &1))
+
+    checks ++ rules ++ dashboards ++ dashboard_packages
   end
 
   defp format_plan_row(kind, item) do
-    key = Map.get(item, :key) || Map.get(item, "key") || "#{kind}:#{Map.get(item, :slug) || Map.get(item, :name)}"
-    name = Map.get(item, :slug) || Map.get(item, "slug") || Map.get(item, :name) || Map.get(item, "name") || key
+    key =
+      Map.get(item, :key) || Map.get(item, "key") ||
+        "#{kind}:#{Map.get(item, :slug) || Map.get(item, :route_slug) || Map.get(item, :name)}"
+
+    name = format_plan_item_name(kind, item, key)
     action = Map.get(item, :action) || Map.get(item, "action") || :create
     diverged? = Map.get(item, :diverged?, Map.get(item, "diverged?", false)) == true
     dom_id = String.replace(to_string(key), ~r/[^a-zA-Z0-9_-]/, "-")
@@ -673,7 +773,8 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       end
 
     upstream_json =
-      case Map.get(item, :active_doc) || Map.get(item, "active_doc") || Map.get(item, :baseline_doc) do
+      case Map.get(item, :active_doc) || Map.get(item, "active_doc") || Map.get(item, :baseline_doc) ||
+             Map.get(item, :target) || Map.get(item, "target") do
         nil -> "{}"
         map when is_map(map) -> safe_pretty_json(map)
         _ -> "{}"
@@ -690,6 +791,22 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       current_json: current_json,
       upstream_json: upstream_json
     }
+  end
+
+  defp format_plan_item_name("dashboard_package", item, key) do
+    route_slug = Map.get(item, :route_slug) || Map.get(item, "route_slug")
+    dashboard_id = Map.get(item, :dashboard_id) || Map.get(item, "dashboard_id")
+
+    cond do
+      is_binary(route_slug) and is_binary(dashboard_id) -> "#{route_slug} (#{dashboard_id})"
+      is_binary(route_slug) -> route_slug
+      is_binary(dashboard_id) -> dashboard_id
+      true -> key
+    end
+  end
+
+  defp format_plan_item_name(_kind, item, key) do
+    Map.get(item, :slug) || Map.get(item, "slug") || Map.get(item, :name) || Map.get(item, "name") || key
   end
 
   defp safe_pretty_json(%{__struct__: _} = struct) do
@@ -728,9 +845,27 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
     |> String.replace(~r/[^a-zA-Z0-9_-]/, "-")
   end
 
+  defp dashboard_dep_badge_variant(:satisfied), do: "success"
+  defp dashboard_dep_badge_variant(:staged_approval_required), do: "warning"
+  defp dashboard_dep_badge_variant(_), do: "error"
+
+  defp dashboard_dep_status_label(:satisfied), do: "Satisfied"
+  defp dashboard_dep_status_label(:staged_approval_required), do: "Staged — Admin Approval Required"
+  defp dashboard_dep_status_label(_), do: "Missing"
+
+  defp dashboard_dep_review_href(%{matched_package_id: id}) when is_binary(id) and id != "" do
+    "/settings/dashboards/packages/#{id}"
+  end
+
+  defp dashboard_dep_review_href(dep) do
+    Map.get(dep, :review_path) || "/settings/dashboards/packages"
+  end
+
   defp action_badge_variant("create"), do: "success"
   defp action_badge_variant("upgrade"), do: "info"
   defp action_badge_variant("keep_customized"), do: "warning"
   defp action_badge_variant("reset_to_upstream"), do: "warning"
+  defp action_badge_variant("skipped_diverged"), do: "warning"
+  defp action_badge_variant("skipped_detached"), do: "warning"
   defp action_badge_variant(_), do: "ghost"
 end

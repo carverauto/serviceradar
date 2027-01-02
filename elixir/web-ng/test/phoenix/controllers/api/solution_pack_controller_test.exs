@@ -62,6 +62,65 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
       {:ok, %{dry_run: false, installed: true, config: params["config"]}}
     end
 
+    def stage_dashboard_packages("conflict-pack", _opts) do
+      {:error,
+       {:version_already_published,
+        %{
+          dashboard_id: "io.example.ops-dashboard",
+          version: "0.1.0",
+          existing_content_hash: "deadbeef"
+        }}}
+    end
+
+    def stage_dashboard_packages("route-conflict-pack", _opts) do
+      {:error, {:dashboard_route_conflict, "example-ops"}}
+    end
+
+    def stage_dashboard_packages("unsatisfied-pack", _opts) do
+      {:error,
+       {:unsatisfied_dashboard_package_dependencies,
+        [%{dashboard_id: "io.example.ops-dashboard", status: :staged_approval_required}]}}
+    end
+
+    def stage_dashboard_packages(slug, _opts) do
+      {:ok,
+       %{
+         pack_id: "io.example.#{slug}",
+         pack_version: "0.1.0",
+         staged: [
+           %{
+             id: "00000000-0000-4000-8000-000000000960",
+             dashboard_id: "io.example.ops-dashboard",
+             version: "0.1.0",
+             status: :staged,
+             verification_status: "verified",
+             content_hash: "abc123",
+             result: :written
+           }
+         ],
+         dependency_report: %{
+           ready?: false,
+           blocking_count: 1,
+           review_path: "/settings/agents/plugins",
+           dashboard_review_path: "/settings/dashboards/packages",
+           dependencies: [],
+           dashboard_dependencies: [
+             %{
+               dashboard_id: "io.example.ops-dashboard",
+               version_constraint: "== 0.1.0",
+               required: true,
+               bundled?: true,
+               status: :staged_approval_required,
+               matched_package_id: "00000000-0000-4000-8000-000000000960",
+               matched_version: "0.1.0",
+               review_path: "/settings/dashboards/packages",
+               message: "Requires administrator approval"
+             }
+           ]
+         }
+       }}
+    end
+
     def list_repositories(_opts) do
       {:ok, [%{"id" => "00000000-0000-4000-8000-000000000952", "name" => "Official", "mode" => "release_catalog"}]}
     end
@@ -105,6 +164,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
       scope_with_permissions([
         "catalog.view",
         "catalog.packs.install",
+        "dashboards.packages.publish",
         "catalog.packs.export",
         "catalog.repositories.manage",
         "catalog.gitops.sync"
@@ -134,6 +194,14 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
                  Router,
                  "POST",
                  "/api/v2/catalog/packs/storage-and-nvr-health/install",
+                 "localhost"
+               )
+
+      assert %{plug: Controller, plug_opts: :stage_dashboard_packages} =
+               Phoenix.Router.route_info(
+                 Router,
+                 "POST",
+                 "/api/v2/catalog/packs/storage-and-nvr-health/stage-dashboard-packages",
                  "localhost"
                )
 
@@ -229,6 +297,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
             {:export, %{"slug" => "storage-and-nvr-health"}, %{"slug" => "storage-and-nvr-health"}},
             {:export_custom, %{"spec" => %{"slug" => "x"}}, %{}},
             {:install, %{"slug" => "storage-and-nvr-health"}, %{"slug" => "storage-and-nvr-health"}},
+            {:stage_dashboard_packages, %{"slug" => "storage-and-nvr-health"}, %{"slug" => "storage-and-nvr-health"}},
             {:import_pack, %{"files" => %{"manifest.json" => "{}"}}, %{}},
             {:list_repositories, %{}, %{}},
             {:create_repository, %{"name" => "r"}, %{}},
@@ -241,6 +310,72 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
         resp = call(no_perms, action, params, path_params)
         assert resp.status == 403, "expected 403 for #{action}, got #{resp.status}"
       end
+    end
+
+    test "stage_dashboard_packages requires both catalog.packs.install and dashboards.packages.publish" do
+      install_only = assign(build_conn(), :current_scope, scope_with_permissions(["catalog.packs.install"]))
+      publish_only = assign(build_conn(), :current_scope, scope_with_permissions(["dashboards.packages.publish"]))
+
+      assert call(
+               install_only,
+               :stage_dashboard_packages,
+               %{"slug" => "storage-and-nvr-health"},
+               %{"slug" => "storage-and-nvr-health"}
+             ).status == 403
+
+      assert call(
+               publish_only,
+               :stage_dashboard_packages,
+               %{"slug" => "storage-and-nvr-health"},
+               %{"slug" => "storage-and-nvr-health"}
+             ).status == 403
+    end
+  end
+
+  describe "stage_dashboard_packages endpoint" do
+    test "returns staged package summary, refreshed dependency report, and maps conflict/dependency errors", %{
+      conn: conn
+    } do
+      resp =
+        json_response(
+          call(conn, :stage_dashboard_packages, %{"slug" => "bundled-dash"}, %{"slug" => "bundled-dash"}),
+          200
+        )
+
+      assert resp["data"]["pack_id"] == "io.example.bundled-dash"
+      assert [%{"status" => "staged", "verification_status" => "verified"}] = resp["data"]["staged"]
+      assert resp["data"]["dependency_report"]["ready?"] == false
+      assert resp["data"]["dependency_report"]["dashboard_review_path"] == "/settings/dashboards/packages"
+
+      conflict_resp =
+        json_response(
+          call(conn, :stage_dashboard_packages, %{"slug" => "conflict-pack"}, %{"slug" => "conflict-pack"}),
+          409
+        )
+
+      assert conflict_resp["error"] == "dashboard package version already published"
+
+      route_conflict =
+        json_response(
+          call(
+            conn,
+            :stage_dashboard_packages,
+            %{"slug" => "route-conflict-pack"},
+            %{"slug" => "route-conflict-pack"}
+          ),
+          409
+        )
+
+      assert route_conflict["error"] == "dashboard route conflict"
+
+      unsatisfied =
+        json_response(
+          call(conn, :stage_dashboard_packages, %{"slug" => "unsatisfied-pack"}, %{"slug" => "unsatisfied-pack"}),
+          422
+        )
+
+      assert unsatisfied["review_path"] == "/settings/dashboards/packages"
+      assert unsatisfied["error"] =~ "io.example.ops-dashboard"
     end
   end
 

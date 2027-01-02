@@ -1228,4 +1228,347 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       end
     end
   end
+
+  describe "DependencyChecker and Reconciler SDK dashboard package support" do
+    defp build_dashboard_dep_pack(version, opts \\ []) do
+      deps =
+        Keyword.get(opts, :dashboard_package_dependencies, [
+          %{
+            "dashboard_id" => "io.example.ops-dashboard",
+            "version_constraint" => ">= 0.1.0",
+            "required" => true,
+            "route_slug" => "example-ops",
+            "placement" => "dashboard",
+            "name" => Keyword.get(opts, :dash_name, "Example Ops"),
+            "settings" => Keyword.get(opts, :dash_settings, %{"mode" => "summary"})
+          }
+        ])
+
+      {:ok, tree} =
+        PackExporter.export_tree(%{
+          id: "io.example.ops-pack",
+          slug: "ops-pack",
+          name: "Ops Pack",
+          version: version,
+          dashboard_package_dependencies: deps
+        })
+
+      tree
+    end
+
+    defp build_bundled_dep_manifest(version, dash_id) do
+      %{
+        "pack_format_version" => 1,
+        "id" => "io.example.bundled-ops",
+        "slug" => "bundled-ops",
+        "name" => "Bundled Ops",
+        "version" => version,
+        "plugin_dependencies" => [],
+        "dashboard_package_dependencies" => [
+          %{
+            "dashboard_id" => dash_id,
+            "version_constraint" => ">= 0.1.0",
+            "route_slug" => "bundled-ops",
+            "name" => "Bundled Ops"
+          }
+        ],
+        "resources" => %{
+          "checks" => [],
+          "rules" => [],
+          "dashboards" => [],
+          "dashboard_packages" => [
+            %{
+              "dashboard_id" => dash_id,
+              "version" => "0.2.0",
+              "manifest_file" => "dashboard_packages/ops/manifest.json",
+              "renderer_file" => "dashboard_packages/ops/renderer.js",
+              "required" => true
+            }
+          ]
+        }
+      }
+    end
+
+    test "DependencyChecker requires enabled+verified status and deduplicates bundled exact version" do
+      manifest = build_bundled_dep_manifest("0.1.0", "io.example.ops-dashboard")
+
+      staged_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-staged",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.2.0",
+            status: :staged,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                blocking_count: 1,
+                dashboard_review_path: "/settings/dashboards/packages",
+                dashboard_dependencies: [
+                  %{
+                    dashboard_id: "io.example.ops-dashboard",
+                    version_constraint: "== 0.2.0",
+                    bundled?: true,
+                    route_slug: "bundled-ops",
+                    status: :staged_approval_required,
+                    matched_package_id: "pkg-staged",
+                    matched_version: "0.2.0",
+                    review_path: "/settings/dashboards/packages"
+                  }
+                ]
+              }} = DependencyChecker.check(manifest, dashboard_packages_loader: staged_loader)
+
+      unverified_enabled_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-unverified",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.2.0",
+            status: :enabled,
+            verification_status: "pending"
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{ready?: false, dashboard_dependencies: [%{status: :staged_approval_required}]}} =
+               DependencyChecker.check_dashboard_packages(manifest,
+                 dashboard_packages_loader: unverified_enabled_loader
+               )
+
+      enabled_verified_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-enabled",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.2.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: true,
+                blocking_count: 0,
+                dashboard_dependencies: [
+                  %{
+                    status: :satisfied,
+                    matched_package_id: "pkg-enabled",
+                    matched_version: "0.2.0",
+                    review_path: nil
+                  }
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: enabled_verified_loader
+               )
+
+      assert {:ok, %{ready?: false, dashboard_dependencies: [%{status: :missing}]}} =
+               DependencyChecker.check(manifest, dashboard_packages_loader: fn _ -> [] end)
+    end
+
+    test "Reconciler blocks unsatisfied required dashboard packages and manages create/upgrade/divergence/detach/orphans" do
+      store = start_mem_store()
+      pack_v1 = build_dashboard_dep_pack("0.1.0")
+      actor = operator_actor()
+
+      staged_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v1",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.1.0",
+            status: :staged,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:error,
+              {:unsatisfied_dashboard_package_dependencies,
+               [%{status: :staged_approval_required}]}} =
+               Reconciler.reconcile(pack_v1, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: staged_loader
+               )
+
+      assert Agent.get(store, & &1.packs) == %{}
+
+      enabled_v1_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v1",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.1.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok, v1_res} =
+               Reconciler.reconcile(pack_v1, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :create}] = v1_res.dashboard_packages
+      inst_v1 = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_v1.dashboard_package_id == "pkg-v1"
+      assert inst_v1.metadata["solution_pack"]["pack_id"] == "io.example.ops-pack"
+      assert inst_v1.metadata["solution_pack"]["managed"] == true
+      assert inst_v1.metadata["solution_pack"]["pack_version"] == "0.1.0"
+
+      assert v1_res.installed_pack.resource_manifest["dashboard_packages"] == [
+               %{"dashboard_id" => "io.example.ops-dashboard", "route_slug" => "example-ops"}
+             ]
+
+      # Set operator-owned fields that upgrades must preserve.
+      Agent.update(store, fn st ->
+        update_in(st, [:dashboard_instances, "example-ops"], fn inst ->
+          inst
+          |> Map.put(:owner_id, "owner-123")
+          |> Map.put(:visibility, :private)
+          |> Map.put(:is_default, true)
+          |> Map.put(:metadata, Map.put(inst.metadata, "custom_tag", "keep-me"))
+        end)
+      end)
+
+      # Upgrade to 0.2.0 with new package version and name -> updates while preserving owner/visibility/is_default.
+      pack_v2 = build_dashboard_dep_pack("0.2.0", dash_name: "Example Ops v2")
+
+      enabled_v2_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v2",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.2.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok, v2_res} =
+               Reconciler.reconcile(pack_v2, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v2_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :update}] = v2_res.dashboard_packages
+      inst_v2 = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_v2.dashboard_package_id == "pkg-v2"
+      assert inst_v2.name == "Example Ops v2"
+      assert inst_v2.owner_id == "owner-123"
+      assert inst_v2.visibility == :private
+      assert inst_v2.is_default == true
+      assert inst_v2.metadata["custom_tag"] == "keep-me"
+      assert inst_v2.metadata["solution_pack"]["pack_version"] == "0.2.0"
+
+      # Manually customize name -> diverged and protected.
+      Agent.update(store, fn st ->
+        put_in(st, [:dashboard_instances, "example-ops", :name], "Operator Custom Title")
+      end)
+
+      pack_v3 = build_dashboard_dep_pack("0.3.0", dash_name: "Example Ops v3")
+
+      assert {:ok, v3_res} =
+               Reconciler.reconcile(pack_v3, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v2_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :skipped_diverged, diverged?: true}] =
+               v3_res.dashboard_packages
+
+      assert Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops", :name])) ==
+               "Operator Custom Title"
+
+      # Explicit reset_to_upstream restores upstream while keeping owner/visibility/is_default.
+      assert {:ok, reset_res} =
+               Reconciler.reconcile(
+                 pack_v3,
+                 %{"decisions" => %{"dashboard_package:example-ops" => "reset_to_upstream"}},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v2_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :reset_to_upstream}] =
+               reset_res.dashboard_packages
+
+      inst_reset = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_reset.name == "Example Ops v3"
+      assert inst_reset.owner_id == "owner-123"
+      assert inst_reset.visibility == :private
+      assert inst_reset.is_default == true
+
+      # Orphan removal defaults to :detach_orphan (sets managed: false).
+      pack_v4 = build_dashboard_dep_pack("0.4.0", dashboard_package_dependencies: [])
+
+      assert {:ok, v4_res} =
+               Reconciler.reconcile(pack_v4, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v2_loader
+               )
+
+      assert [%{kind: :dashboard_package, route_slug: "example-ops", action: :detach_orphan}] =
+               v4_res.orphans
+
+      inst_detached = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_detached.metadata["solution_pack"]["managed"] == false
+    end
+
+    test "Reconciler fails closed on route conflict with unrelated dashboard package" do
+      store = start_mem_store()
+      pack = build_dashboard_dep_pack("0.1.0")
+
+      conflict_loader = fn "example-ops" ->
+        %{
+          id: "inst-other",
+          route_slug: "example-ops",
+          name: "Existing Manual Dashboard",
+          placement: :dashboard,
+          enabled: true,
+          settings: %{},
+          metadata: %{},
+          dashboard_package: %{dashboard_id: "io.example.unrelated-dashboard"}
+        }
+      end
+
+      enabled_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v1",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.1.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:error, {:dashboard_route_conflict, "example-ops"}} =
+               Reconciler.reconcile(pack, %{},
+                 actor: operator_actor(),
+                 state_store: store,
+                 dashboard_packages_loader: enabled_loader,
+                 dashboard_instances_loader: conflict_loader
+               )
+
+      assert Agent.get(store, & &1.packs) == %{}
+    end
+  end
 end

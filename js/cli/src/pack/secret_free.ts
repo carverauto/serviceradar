@@ -60,6 +60,9 @@ const FORBIDDEN_AUTH_HEADER_NAMES: Set<string> = new Set([
   "x-auth-token",
 ])
 
+const ALLOWED_MANIFEST_DASHBOARD_ID_PATH_REGEX =
+  /^\$\.(?:dashboard_package_dependencies|resources\.dashboard_packages)\[\d+\]\.dashboard_id$/
+
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PLACEHOLDER_ONLY_REGEX = /^\s*(?:\{\{[^{}]+\}\}|\$\{[^{}]+\})\s*$/
 const PEM_PRIVATE_KEY_REGEX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
@@ -163,7 +166,12 @@ function scanNode(
       continue
     }
 
-    if (FORBIDDEN_INSTANCE_BINDING_KEYS.has(normalizedKey)) {
+    const allowedManifestDashboardId =
+      isManifest &&
+      normalizedKey === "dashboard_id" &&
+      ALLOWED_MANIFEST_DASHBOARD_ID_PATH_REGEX.test(childPath)
+
+    if (FORBIDDEN_INSTANCE_BINDING_KEYS.has(normalizedKey) && !allowedManifestDashboardId) {
       issues.push({
         file,
         path: childPath,

@@ -41,6 +41,10 @@ defmodule ServiceRadar.Catalog.PackExporter do
     categories = fetch_val(spec, :categories, ["Infrastructure"])
     config_defs = fetch_val(spec, :config, [])
     plugin_deps = fetch_val(spec, :plugin_dependencies, [])
+
+    dashboard_pkg_deps =
+      sanitize_dashboard_package_deps(fetch_val(spec, :dashboard_package_dependencies, []))
+
     raw_icon = fetch_str(spec, :icon) || @default_icon_svg
     readme = fetch_str(spec, :readme) || default_readme(name, description)
 
@@ -66,28 +70,32 @@ defmodule ServiceRadar.Catalog.PackExporter do
         |> Map.merge(dashboard_files)
         |> Map.merge(asset_files)
 
-      base_manifest = %{
-        "pack_format_version" => 1,
-        "id" => pack_id,
-        "slug" => slug,
-        "name" => name,
-        "version" => version,
-        "author" => author,
-        "license" => license,
-        "min_serviceradar_version" => min_version,
-        "categories" => categories,
-        "icon" => icon_uri,
-        "description" => description,
-        "config" => config_defs,
-        "credential_slots" => manifest_slots,
-        "plugin_dependencies" => plugin_deps,
-        "resources" => %{
-          "checks" => check_entries,
-          "rules" => rule_entries,
-          "dashboards" => dashboard_entries
-        },
-        "files" => %{}
-      }
+      base_manifest =
+        maybe_put_dashboard_package_deps(
+          %{
+            "pack_format_version" => 1,
+            "id" => pack_id,
+            "slug" => slug,
+            "name" => name,
+            "version" => version,
+            "author" => author,
+            "license" => license,
+            "min_serviceradar_version" => min_version,
+            "categories" => categories,
+            "icon" => icon_uri,
+            "description" => description,
+            "config" => config_defs,
+            "credential_slots" => manifest_slots,
+            "plugin_dependencies" => plugin_deps,
+            "resources" => %{
+              "checks" => check_entries,
+              "rules" => rule_entries,
+              "dashboards" => dashboard_entries
+            },
+            "files" => %{}
+          },
+          dashboard_pkg_deps
+        )
 
       {:ok, _manifest, full_tree} =
         PackManifest.refresh_manifest_digests(base_manifest, non_manifest_files)
@@ -112,6 +120,42 @@ defmodule ServiceRadar.Catalog.PackExporter do
   end
 
   ## Resource allowlist projections
+
+  defp sanitize_dashboard_package_deps(deps) when is_list(deps) do
+    Enum.map(deps, fn dep ->
+      dep = if is_map(dep), do: dep, else: %{}
+
+      %{
+        "dashboard_id" => to_string(fetch_val(dep, :dashboard_id, "")),
+        "version_constraint" => to_string(fetch_val(dep, :version_constraint, "")),
+        "required" => fetch_val(dep, :required, true) != false
+      }
+      |> maybe_put_dep_str("route_slug", fetch_str(dep, :route_slug))
+      |> maybe_put_dep_str("placement", fetch_str(dep, :placement))
+      |> maybe_put_dep_val("name", fetch_val(dep, :name, nil))
+      |> maybe_put_dep_settings(fetch_val(dep, :settings, nil))
+    end)
+  end
+
+  defp sanitize_dashboard_package_deps(_), do: []
+
+  defp maybe_put_dashboard_package_deps(manifest, []), do: manifest
+
+  defp maybe_put_dashboard_package_deps(manifest, deps) do
+    Map.put(manifest, "dashboard_package_dependencies", deps)
+  end
+
+  defp maybe_put_dep_str(map, _key, nil), do: map
+  defp maybe_put_dep_str(map, key, val), do: Map.put(map, key, val)
+
+  defp maybe_put_dep_val(map, _key, nil), do: map
+  defp maybe_put_dep_val(map, key, val), do: Map.put(map, key, val)
+
+  defp maybe_put_dep_settings(map, settings) when is_map(settings) and map_size(settings) > 0 do
+    Map.put(map, "settings", stringify_map(settings))
+  end
+
+  defp maybe_put_dep_settings(map, _), do: map
 
   defp serialize_checks(checks, pack_id, version) when is_list(checks) do
     {files, entries, slots_map} =

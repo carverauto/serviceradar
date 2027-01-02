@@ -588,6 +588,255 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
     end
   end
 
+  describe "Dashboard package dependencies and bundled artifacts" do
+    test "validates bundled browser_module package, skips raw scan only for digest-verified renderer, and round-trips PackArchive" do
+      # Synthetic JWT-shaped string mimics minified JS false positives for raw-string secret heuristics.
+      synthetic_jwt_like =
+        Enum.map_join(
+          [~s|{"alg":"HS256"}|, ~s|{"sub":"synthetic-demo"}|, "synthetic-signature"],
+          ".",
+          &Base.url_encode64(&1, padding: false)
+        )
+
+      renderer_js = ~s|export function mount(){return "#{synthetic_jwt_like}";}\n|
+      tree = build_bundled_dashboard_pack(renderer_js)
+
+      assert :ok = SecretFreeValidator.validate_pack_tree(tree)
+      assert {:ok, validated} = PackManifest.validate_pack_tree(tree)
+      assert [pkg] = validated.dashboard_packages
+      assert pkg.manifest.id == "io.example.ops-dashboard"
+      assert pkg.manifest.version == "0.1.0"
+      assert pkg.resolved_name == "Example Ops"
+      assert pkg.resolved_settings == %{"refresh_ms" => 5000}
+
+      assert {:ok, srpack} = PackArchive.build(tree)
+      assert {:ok, extracted} = PackArchive.extract(srpack)
+      assert length(extracted.dashboard_packages) == 1
+      assert extracted.files == tree
+    end
+
+    test "rejects renderer digest mismatch, secret in bundled manifest, and explicit skip on JSON" do
+      renderer_js = "export function mount() { return 1; }\n"
+      tree = build_bundled_dashboard_pack(renderer_js)
+
+      tampered_renderer = "export function mount() { return 2; }\n"
+      manifest = Jason.decode!(tree["manifest.json"])
+
+      {:ok, _m, digest_mismatch_tree} =
+        PackManifest.refresh_manifest_digests(
+          manifest,
+          Map.put(tree, "dashboard_packages/example/renderer.js", tampered_renderer)
+        )
+
+      assert {:error, diags} = PackManifest.validate_pack_tree(digest_mismatch_tree)
+      assert Enum.any?(diags, &(&1.code == "renderer_digest_mismatch"))
+
+      # Secret in bundled dashboard manifest.json MUST still be rejected even if skip_raw_scan_paths includes it.
+      leaked_dash_manifest =
+        tree["dashboard_packages/example/manifest.json"]
+        |> Jason.decode!()
+        |> Map.put("source", %{"api_token" => "synthetic-leaked-token"})
+        |> Jason.encode!(pretty: true)
+
+      {:ok, _m, leaked_tree} =
+        PackManifest.refresh_manifest_digests(
+          manifest,
+          Map.put(tree, "dashboard_packages/example/manifest.json", leaked_dash_manifest)
+        )
+
+      assert {:error, violations} =
+               SecretFreeValidator.validate_pack_tree(leaked_tree,
+                 skip_raw_scan_paths:
+                   MapSet.new([
+                     "dashboard_packages/example/manifest.json",
+                     "dashboard_packages/example/renderer.js"
+                   ])
+               )
+
+      assert Enum.any?(
+               violations,
+               &(&1.file == "dashboard_packages/example/manifest.json" and
+                   &1.code == "forbidden_secret_key")
+             )
+    end
+
+    test "rejects duplicate route_slug, built_in renderer kind, and invalid paths" do
+      renderer_js = "export function mount() { return 1; }\n"
+      tree = build_bundled_dashboard_pack(renderer_js)
+
+      manifest =
+        tree["manifest.json"]
+        |> Jason.decode!()
+        |> Map.put("dashboard_package_dependencies", [
+          %{
+            "dashboard_id" => "io.example.other-dashboard",
+            "version_constraint" => ">= 0.1.0",
+            "route_slug" => "example-ops"
+          }
+        ])
+
+      assert {:error, dup_diags} = PackManifest.validate_manifest(manifest)
+      assert Enum.any?(dup_diags, &(&1.code == "duplicate_route_slug"))
+
+      bad_path_manifest =
+        tree["manifest.json"]
+        |> Jason.decode!()
+        |> put_in(
+          ["resources", "dashboard_packages", Access.at(0), "manifest_file"],
+          "dashboards/wrong.json"
+        )
+        |> put_in(
+          ["resources", "dashboard_packages", Access.at(0), "renderer_file"],
+          "dashboard_packages/example/renderer.txt"
+        )
+
+      assert {:error, path_diags} = PackManifest.validate_manifest(bad_path_manifest)
+      assert Enum.any?(path_diags, &(&1.code == "invalid_manifest_file"))
+      assert Enum.any?(path_diags, &(&1.code == "invalid_renderer_file"))
+
+      built_in_manifest =
+        tree["dashboard_packages/example/manifest.json"]
+        |> Jason.decode!()
+        |> Map.put("renderer", %{
+          "kind" => "built_in",
+          "interface_version" => "dashboard-built-in-v1",
+          "artifact" => "renderer.js",
+          "sha256" => PackManifest.sha256_hex(renderer_js),
+          "trust" => "first_party"
+        })
+        |> Jason.encode!(pretty: true)
+
+      {:ok, _m, built_in_tree} =
+        PackManifest.refresh_manifest_digests(
+          Jason.decode!(tree["manifest.json"]),
+          Map.put(tree, "dashboard_packages/example/manifest.json", built_in_manifest)
+        )
+
+      assert {:error, kind_diags} = PackManifest.validate_pack_tree(built_in_tree)
+      assert Enum.any?(kind_diags, &(&1.code == "unsupported_renderer_kind"))
+    end
+
+    test "PackExporter threads dashboard_package_dependencies without local DB IDs" do
+      assert {:ok, exported_tree} =
+               PackExporter.export_tree(%{
+                 id: "io.example.dash-dep-pack",
+                 slug: "dash-dep-pack",
+                 name: "Dash Dep Pack",
+                 version: "0.1.0",
+                 dashboard_package_dependencies: [
+                   %{
+                     id: "00000000-0000-4000-8000-000000000999",
+                     dashboard_package_id: "00000000-0000-4000-8000-000000000998",
+                     owner_id: "00000000-0000-4000-8000-000000000997",
+                     dashboard_id: "io.example.ops-dashboard",
+                     version_constraint: ">= 0.1.0",
+                     required: true,
+                     route_slug: "example-ops",
+                     placement: "dashboard",
+                     name: "Example Ops",
+                     settings: %{"mode" => "summary"}
+                   }
+                 ]
+               })
+
+      manifest_json = exported_tree["manifest.json"]
+      refute manifest_json =~ "00000000-0000-4000-8000-"
+      refute manifest_json =~ "dashboard_package_id"
+      refute manifest_json =~ "owner_id"
+
+      manifest = Jason.decode!(manifest_json)
+
+      assert [
+               %{
+                 "dashboard_id" => "io.example.ops-dashboard",
+                 "version_constraint" => ">= 0.1.0",
+                 "required" => true,
+                 "route_slug" => "example-ops",
+                 "placement" => "dashboard",
+                 "name" => "Example Ops",
+                 "settings" => %{"mode" => "summary"}
+               }
+             ] = manifest["dashboard_package_dependencies"]
+    end
+  end
+
+  defp build_bundled_dashboard_pack(renderer_js) do
+    renderer_sha = PackManifest.sha256_hex(renderer_js)
+
+    dash_manifest =
+      Jason.encode!(
+        %{
+          "schema_version" => 1,
+          "id" => "io.example.ops-dashboard",
+          "name" => "Example Ops Dashboard",
+          "version" => "0.1.0",
+          "renderer" => %{
+            "kind" => "browser_module",
+            "interface_version" => "dashboard-browser-module-v1",
+            "artifact" => "renderer.js",
+            "sha256" => renderer_sha,
+            "trust" => "trusted"
+          },
+          "data_frames" => [],
+          "capabilities" => ["srql.execute"],
+          "settings_schema" => %{}
+        },
+        pretty: true
+      )
+
+    non_manifest = %{
+      "README.md" => "# Bundled Dashboard Pack\n",
+      "dashboard_packages/example/manifest.json" => dash_manifest <> "\n",
+      "dashboard_packages/example/renderer.js" => renderer_js
+    }
+
+    manifest = %{
+      "pack_format_version" => 1,
+      "id" => "io.example.bundled-dash",
+      "slug" => "bundled-dash",
+      "name" => "Bundled Dash",
+      "version" => "0.1.0",
+      "categories" => ["Observability"],
+      "config" => [
+        %{
+          "key" => "dash_title",
+          "type" => "string",
+          "default" => "Example Ops"
+        },
+        %{
+          "key" => "refresh_ms",
+          "type" => "integer",
+          "default" => 5000,
+          "min" => 1000,
+          "max" => 60_000
+        }
+      ],
+      "credential_slots" => [],
+      "plugin_dependencies" => [],
+      "resources" => %{
+        "checks" => [],
+        "rules" => [],
+        "dashboards" => [],
+        "dashboard_packages" => [
+          %{
+            "dashboard_id" => "io.example.ops-dashboard",
+            "version" => "0.1.0",
+            "manifest_file" => "dashboard_packages/example/manifest.json",
+            "renderer_file" => "dashboard_packages/example/renderer.js",
+            "route_slug" => "example-ops",
+            "placement" => "dashboard",
+            "name" => %{"$pack_param" => "dash_title"},
+            "settings" => %{"refresh_ms" => %{"$pack_param" => "refresh_ms"}}
+          }
+        ]
+      },
+      "files" => %{}
+    }
+
+    {:ok, _m, tree} = PackManifest.refresh_manifest_digests(manifest, non_manifest)
+    tree
+  end
+
   defp build_raw_zip(entries) do
     charlist_entries =
       Enum.map(entries, fn {name, content} ->
