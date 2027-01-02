@@ -9,30 +9,126 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
 
 const (
 	// The plugin reads configs NA already stored; it never sends a device show
 	// command such as "show running-config", which opens a live device session.
 	// list config returns the device's stored revisions (oldest first), and
-	// show config -mask returns one with passwords and SNMP communities masked
-	// by NA, so no device secret leaves NA.
-	listConfigCommand      = "list config"
-	showConfigCommand      = "show config"
-	configBlockType        = "configuration"
-	maxRunningConfigBytes  = 2 * 1024 * 1024
-	maxConfigListBytes     = 4 * 1024 * 1024
-	configRetrieveActionID = "opentext-nom.config.retrieve"
+	// show config returns one revision (with -mask when mask_secrets is true).
+	listConfigCommand            = "list config"
+	showConfigCommand            = "show config"
+	configBlockType              = "configuration"
+	maxStoredConfigBytes         = sdk.MaxNcmConfigBytes
+	maxStoredConfigEnvelopeBytes = sdk.MaxNcmConfigBytes + 1024*1024
+	maxConfigListBytes           = 4 * 1024 * 1024
+	configRetrieveActionID       = "opentext-nom.config.retrieve"
 )
 
-// RunningConfig is the retrieved body plus identity. The plugin does not parse
-// interface stanzas; core downparses this into network_config_revisions.
-type RunningConfig struct {
-	DeviceID  string
-	DeviceUID string
-	ConfigID  string
-	Body      string
-	Hash      string
+// StoredConfig is a retrieved configuration body plus provenance metadata. The
+// plugin does not parse interface stanzas; Core downparses staged artifacts into
+// network_config_revisions.
+type StoredConfig struct {
+	DeviceID      string
+	DeviceUID     string
+	ConfigKind    sdk.NcmConfigKind
+	ConfigID      string
+	RetrievedAt   string
+	VendorSyntax  string
+	SecretsMasked bool
+	Body          string
+	Hash          string
+}
+
+type configRetrieveOptions struct {
+	ConfigKinds []sdk.NcmConfigKind
+	MaskSecrets bool
+}
+
+func defaultConfigRetrieveOptions() configRetrieveOptions {
+	return configRetrieveOptions{
+		ConfigKinds: []sdk.NcmConfigKind{sdk.NcmConfigKindRunning},
+		MaskSecrets: true,
+	}
+}
+
+func parseConfigRetrieveOptions(raw map[string]json.RawMessage) (configRetrieveOptions, error) {
+	opts := defaultConfigRetrieveOptions()
+	if rawKinds := optionRawValue(raw, configKindsKey); len(strings.TrimSpace(string(rawKinds))) > 0 && string(rawKinds) != "null" {
+		kinds, err := parseConfigKinds(rawKinds)
+		if err != nil {
+			return configRetrieveOptions{}, err
+		}
+		opts.ConfigKinds = kinds
+	}
+	if rawMask := optionRawValue(raw, maskSecretsKey); len(strings.TrimSpace(string(rawMask))) > 0 && string(rawMask) != "null" {
+		var mask bool
+		if err := json.Unmarshal(rawMask, &mask); err != nil {
+			return configRetrieveOptions{}, runError("opentext_nom_mask_secrets_invalid")
+		}
+		opts.MaskSecrets = mask
+	}
+	return opts, nil
+}
+
+func optionRawValue(raw map[string]json.RawMessage, key string) json.RawMessage {
+	if value := invocationInputValue(raw, key); len(strings.TrimSpace(string(value))) > 0 {
+		return value
+	}
+	return raw[key]
+}
+
+func parseConfigKinds(encoded json.RawMessage) ([]sdk.NcmConfigKind, error) {
+	var rawKinds []string
+	if err := json.Unmarshal(encoded, &rawKinds); err != nil || len(rawKinds) == 0 {
+		return nil, runError("opentext_nom_config_kinds_invalid")
+	}
+	seen := make(map[sdk.NcmConfigKind]bool, len(rawKinds))
+	kinds := make([]sdk.NcmConfigKind, 0, len(rawKinds))
+	for _, raw := range rawKinds {
+		kind, ok := parseSingleConfigKind(raw)
+		if !ok {
+			return nil, runError("opentext_nom_config_kinds_invalid")
+		}
+		if seen[kind] {
+			continue
+		}
+		seen[kind] = true
+		kinds = append(kinds, kind)
+	}
+	return kinds, nil
+}
+
+func parseSingleConfigKind(raw string) (sdk.NcmConfigKind, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(sdk.NcmConfigKindRunning):
+		return sdk.NcmConfigKindRunning, true
+	case string(sdk.NcmConfigKindStartup):
+		return sdk.NcmConfigKindStartup, true
+	default:
+		return "", false
+	}
+}
+
+func matchConfigKindBlockType(blockType string) (sdk.NcmConfigKind, bool) {
+	switch strings.ToLower(strings.TrimSpace(blockType)) {
+	case configBlockType:
+		return sdk.NcmConfigKindRunning, true
+	case "startup", "startup configuration", "startup-config", "startup_config":
+		return sdk.NcmConfigKindStartup, true
+	default:
+		return "", false
+	}
+}
+
+type storedConfigRevision struct {
+	ConfigID    string
+	BlockType   string
+	CreateDate  string
+	RetrievedAt string
+	Kind        sdk.NcmConfigKind
 }
 
 func (c *Collector) RetrieveRunningConfig(
@@ -40,54 +136,138 @@ func (c *Collector) RetrieveRunningConfig(
 	cfg Config,
 	deviceID string,
 	deviceUID string,
-) (RunningConfig, error) {
+) (StoredConfig, error) {
+	configs, err := c.RetrieveDeviceConfigs(ctx, cfg, deviceID, deviceUID, defaultConfigRetrieveOptions(), "")
+	if err != nil {
+		return StoredConfig{}, err
+	}
+	return configs[0], nil
+}
+
+func (c *Collector) RetrieveDeviceConfigs(
+	ctx context.Context,
+	cfg Config,
+	deviceID string,
+	deviceUID string,
+	opts configRetrieveOptions,
+	vendorSyntax string,
+) ([]StoredConfig, error) {
 	if c == nil || c.HTTP == nil {
-		return RunningConfig{}, runError("opentext_nom_transport_unavailable")
+		return nil, runError("opentext_nom_transport_unavailable")
 	}
 	if err := cfg.Validate(); err != nil {
-		return RunningConfig{}, runError("opentext_nom_config_invalid")
+		return nil, runError("opentext_nom_config_invalid")
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	parsedID, valid := parseDeviceID(deviceID)
 	if !valid {
-		return RunningConfig{}, runError("opentext_nom_config_device_id_invalid")
+		return nil, runError("opentext_nom_config_device_id_invalid")
 	}
 	deviceID = strconv.FormatInt(parsedID, 10)
 	// Core records the revision against device_uid; without one the result
 	// could only be rejected downstream.
 	deviceUID = strings.TrimSpace(deviceUID)
 	if deviceUID == "" {
-		return RunningConfig{}, runError("opentext_nom_config_device_uid_invalid")
+		return nil, runError("opentext_nom_config_device_uid_invalid")
+	}
+	if len(opts.ConfigKinds) == 0 {
+		opts.ConfigKinds = defaultConfigRetrieveOptions().ConfigKinds
 	}
 
+	revisions, err := c.listStoredRevisions(ctx, cfg, deviceID, opts.ConfigKinds)
+	if err != nil {
+		return nil, err
+	}
+
+	configs := make([]StoredConfig, 0, len(revisions))
+	for _, kind := range opts.ConfigKinds {
+		rev, exists := revisions[kind]
+		if !exists {
+			continue
+		}
+		stored, err := c.fetchStoredConfig(ctx, cfg, deviceID, deviceUID, rev, vendorSyntax, opts.MaskSecrets)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, stored)
+	}
+	if len(configs) == 0 {
+		return nil, runError("opentext_nom_config_not_found")
+	}
+	return configs, nil
+}
+
+func (c *Collector) listStoredRevisions(
+	ctx context.Context,
+	cfg Config,
+	deviceID string,
+	kinds []sdk.NcmConfigKind,
+) (map[sdk.NcmConfigKind]storedConfigRevision, error) {
 	listed, err := c.postCommand(ctx, cfg, listConfigCommand, map[string]any{"deviceid": deviceID}, maxConfigListBytes)
 	if err != nil {
-		return RunningConfig{}, err
+		return nil, err
 	}
-	configID, err := newestStoredConfigID(listed)
-	if err != nil {
-		return RunningConfig{}, err
-	}
+	return newestStoredRevisions(listed, kinds)
+}
 
+func (c *Collector) fetchStoredConfig(
+	ctx context.Context,
+	cfg Config,
+	deviceID string,
+	deviceUID string,
+	rev storedConfigRevision,
+	vendorSyntax string,
+	maskSecrets bool,
+) (StoredConfig, error) {
 	// A valueless CLI flag is sent as an empty string: the wrapper renders
 	// each parameter as "-key value", and "mask": true fails with
-	// "Unformatted Entity true is not valid".
-	shown, err := c.postCommand(ctx, cfg, showConfigCommand, map[string]any{"id": configID, "mask": ""}, maxRunningConfigBytes)
+	// "Unformatted Entity true is not valid". When mask_secrets is false
+	// (cut-over verbatim backup mode), omit "mask" entirely.
+	parameters := map[string]any{"id": rev.ConfigID}
+	if maskSecrets {
+		parameters["mask"] = ""
+	}
+	shown, err := c.postCommand(ctx, cfg, showConfigCommand, parameters, maxStoredConfigEnvelopeBytes)
 	if err != nil {
-		return RunningConfig{}, err
+		return StoredConfig{}, err
 	}
 	body, err := decodeRunningConfigBody(shown)
 	if err != nil {
-		return RunningConfig{}, err
+		return StoredConfig{}, err
+	}
+	if len(body) > maxStoredConfigBytes {
+		return StoredConfig{}, runError("opentext_nom_config_too_large")
 	}
 	sum := sumSHA256([]byte(body))
-	return RunningConfig{
-		DeviceID:  deviceID,
-		DeviceUID: deviceUID,
-		ConfigID:  configID,
-		Body:      body,
-		Hash:      hex.EncodeToString(sum[:]),
+	return StoredConfig{
+		DeviceID:      deviceID,
+		DeviceUID:     deviceUID,
+		ConfigKind:    rev.Kind,
+		ConfigID:      rev.ConfigID,
+		RetrievedAt:   rev.RetrievedAt,
+		VendorSyntax:  strings.TrimSpace(vendorSyntax),
+		SecretsMasked: maskSecrets,
+		Body:          body,
+		Hash:          hex.EncodeToString(sum[:]),
 	}, nil
+}
+
+func stageStoredConfig(cfg StoredConfig) (sdk.NcmConfigEntry, error) {
+	entry, err := sdk.StageNcmConfig(sdk.StageNcmConfigRequest{
+		DeviceUID:          cfg.DeviceUID,
+		ConfigKind:         cfg.ConfigKind,
+		ConfigFormat:       sdk.NcmConfigFormatCLIText,
+		VendorSyntax:       cfg.VendorSyntax,
+		RetrievedAt:        cfg.RetrievedAt,
+		ExternalRevisionID: cfg.ConfigID,
+		SecretsMasked:      cfg.SecretsMasked,
+		ContentType:        "text/plain",
+		Body:               []byte(cfg.Body),
+	})
+	if err != nil {
+		return sdk.NcmConfigEntry{}, runError("opentext_nom_config_artifact_failed")
+	}
+	return entry, nil
 }
 
 // postCommand sends one wrapper command and returns the body of a 200.
@@ -140,28 +320,35 @@ type storedConfigRow struct {
 	CreateDate   string      `json:"createDate"`
 }
 
-// newestStoredConfigID picks the latest configuration revision. NA lists
-// revisions oldest first, so order is not trusted: the newest createDate wins,
-// and the higher revision ID breaks a tie or an unparseable date.
-func newestStoredConfigID(raw []byte) (string, error) {
+// newestStoredRevisions picks the latest revision for each requested config kind.
+// NA lists revisions oldest first, so order is not trusted: the newest
+// createDate wins, and the higher revision ID breaks a tie or an unparseable date.
+func newestStoredRevisions(raw []byte, requested []sdk.NcmConfigKind) (map[sdk.NcmConfigKind]storedConfigRevision, error) {
 	var rows []storedConfigRow
 	if err := json.Unmarshal(raw, &rows); err != nil {
 		var envelope struct {
 			Result []storedConfigRow `json:"result"`
 		}
 		if err := json.Unmarshal(raw, &envelope); err != nil {
-			return "", runError("opentext_nom_config_list_invalid")
+			return nil, runError("opentext_nom_config_list_invalid")
 		}
 		rows = envelope.Result
 	}
 
-	var (
-		bestID   int64
-		bestDate time.Time
-		found    bool
-	)
+	wanted := make(map[sdk.NcmConfigKind]bool, len(requested))
+	for _, kind := range requested {
+		wanted[kind] = true
+	}
+
+	type candidate struct {
+		id  int64
+		at  time.Time
+		rev storedConfigRevision
+	}
+	best := make(map[sdk.NcmConfigKind]candidate, len(wanted))
 	for _, row := range rows {
-		if !strings.EqualFold(strings.TrimSpace(row.BlockType), configBlockType) {
+		kind, ok := matchConfigKindBlockType(row.BlockType)
+		if !ok || !wanted[kind] {
 			continue
 		}
 		id, err := row.DeviceDataID.Int64()
@@ -169,14 +356,41 @@ func newestStoredConfigID(raw []byte) (string, error) {
 			continue
 		}
 		created := parseNATime(row.CreateDate)
-		if !found || created.After(bestDate) || (created.Equal(bestDate) && id > bestID) {
-			bestID, bestDate, found = id, created, true
+		current, exists := best[kind]
+		if !exists || created.After(current.at) || (created.Equal(current.at) && id > current.id) {
+			retrievedAt := ""
+			if !created.IsZero() {
+				retrievedAt = created.UTC().Format(time.RFC3339Nano)
+			}
+			best[kind] = candidate{
+				id: id,
+				at: created,
+				rev: storedConfigRevision{
+					ConfigID:    strconv.FormatInt(id, 10),
+					BlockType:   strings.TrimSpace(row.BlockType),
+					CreateDate:  strings.TrimSpace(row.CreateDate),
+					RetrievedAt: retrievedAt,
+					Kind:        kind,
+				},
+			}
 		}
 	}
-	if !found {
-		return "", runError("opentext_nom_config_not_found")
+	if len(best) == 0 {
+		return nil, runError("opentext_nom_config_not_found")
 	}
-	return strconv.FormatInt(bestID, 10), nil
+	revisions := make(map[sdk.NcmConfigKind]storedConfigRevision, len(best))
+	for kind, entry := range best {
+		revisions[kind] = entry.rev
+	}
+	return revisions, nil
+}
+
+func newestStoredConfigID(raw []byte) (string, error) {
+	revisions, err := newestStoredRevisions(raw, []sdk.NcmConfigKind{sdk.NcmConfigKindRunning})
+	if err != nil {
+		return "", err
+	}
+	return revisions[sdk.NcmConfigKindRunning].ConfigID, nil
 }
 
 // parseNATime reads NA's "2026-09-21T18:52:05.864Z[UTC]" timestamps. An

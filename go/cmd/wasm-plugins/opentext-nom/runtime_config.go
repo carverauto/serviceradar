@@ -13,8 +13,21 @@ import (
 const maxRetrieveDevices = 32
 
 type RetrieveDevice struct {
-	DeviceID  string `json:"device_id"`
-	DeviceUID string `json:"device_uid"`
+	DeviceID   string `json:"device_id"`
+	DeviceUID  string `json:"device_uid"`
+	DriverName string `json:"driver_name,omitempty"`
+	Vendor     string `json:"vendor,omitempty"`
+	Model      string `json:"model,omitempty"`
+	OS         string `json:"os,omitempty"`
+}
+
+func (d RetrieveDevice) VendorSyntax() string {
+	return mapVendorSyntax(naDeviceMeta{
+		Driver: d.DriverName,
+		Vendor: d.Vendor,
+		Model:  d.Model,
+		OS:     d.OS,
+	})
 }
 
 func runtimeRetrieveDevices(raw map[string]json.RawMessage) ([]RetrieveDevice, error) {
@@ -135,6 +148,9 @@ func runtimeConfigPayload(raw map[string]json.RawMessage) ([]byte, error) {
 	delete(raw, "plugin_config")
 	delete(raw, "plugin_config_base64")
 	for _, key := range checkOnlyConfigKeys {
+		delete(raw, key)
+	}
+	for _, key := range ncmOnlyConfigKeys {
 		delete(raw, key)
 	}
 

@@ -22,6 +22,18 @@ type LocalHTTPHandler func(context.Context, HTTPRequest) (*HTTPResponse, error)
 type LocalHostOptions struct {
 	ConfigJSON  []byte
 	HTTPHandler LocalHTTPHandler
+	// GRPCHandler serves grpc_unary calls. When nil, gRPC calls fail with
+	// host error -4, as on an agent without gRPC support.
+	GRPCHandler LocalGRPCHandler
+	// CredentialGrants are the broker grants the local host applies to
+	// outbound HTTP requests, as the agent does. Grants of type
+	// oauth2_client_credentials are emulated: a covered request gets a
+	// synthetic bearer token (see LocalOAuth2BearerToken). Other inject types
+	// are left to HTTPHandler.
+	CredentialGrants []CredentialBrokerGrant
+	// Credentials is the local credential material for CredentialGrants,
+	// usually LocalInputs.Credentials(). The plugin never reads it.
+	Credentials map[string]string
 	// ArtifactDir enables artifact staging. Committed artifacts are written
 	// under this directory at their object key, with owner-only permissions.
 	// When empty, artifact calls fail as they do on a host without an
@@ -47,6 +59,9 @@ type localHostExecution struct {
 	mu            sync.Mutex
 	configJSON    []byte
 	httpHandler   LocalHTTPHandler
+	grpcHandler   LocalGRPCHandler
+	grants        []CredentialBrokerGrant
+	credentials   map[string]string
 	resultJSON    []byte
 	telemetryJSON [][]byte
 	logs          []LocalHostLog
@@ -78,6 +93,9 @@ func RunLocalHost(options LocalHostOptions, run func() error) (LocalHostCapture,
 	execution := &localHostExecution{
 		configJSON:  append([]byte(nil), options.ConfigJSON...),
 		httpHandler: options.HTTPHandler,
+		grpcHandler: options.GRPCHandler,
+		grants:      append([]CredentialBrokerGrant(nil), options.CredentialGrants...),
+		credentials: cloneStringMap(options.Credentials),
 		artifactDir: options.ArtifactDir,
 	}
 	localHostMu.Lock()
@@ -156,6 +174,9 @@ func (h *localHostExecution) httpRequest(encoded, responseBuf []byte) int32 {
 	if err != nil {
 		return hostErrInvalid
 	}
+	if err := h.applyLocalCredentialGrants(&request); err != nil {
+		return hostErrDenied
+	}
 
 	ctx := context.Background()
 	cancel := func() {}
@@ -225,17 +246,21 @@ func decodeLocalHTTPRequest(encoded []byte) (HTTPRequest, string, error) {
 		ResponseMode:       payload.ResponseMode,
 		TimeoutMS:          payload.TimeoutMS,
 		InsecureSkipVerify: payload.InsecureSkipVerify,
+		FollowRedirects:    payload.FollowRedirects,
 	}, payload.ResponseMode, nil
 }
 
 func encodeLocalHTTPResponse(mode string, response *HTTPResponse) ([]byte, error) {
-	if strings.EqualFold(strings.TrimSpace(mode), "status_body") || strings.TrimSpace(mode) == "" {
+	if strings.EqualFold(strings.TrimSpace(mode), ResponseModeStatusBody) || strings.TrimSpace(mode) == "" {
 		return append([]byte(strconv.Itoa(response.Status)+"\n"), response.Body...), nil
 	}
 	return json.Marshal(httpResponsePayload{
 		Status:       response.Status,
 		Headers:      response.Headers,
+		SetCookies:   response.SetCookies,
 		BodyBase64:   base64.StdEncoding.EncodeToString(response.Body),
 		BodyEncoding: "base64",
+		Trace:        response.Trace,
+		TLS:          response.TLS,
 	})
 }

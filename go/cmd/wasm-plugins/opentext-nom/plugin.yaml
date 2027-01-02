@@ -1,6 +1,6 @@
 id: opentext-nom-inventory
 name: OpenText Network Operations Management Inventory
-version: 0.1.13
+version: 0.2.0
 description: Collects bounded OpenText NOM device inventory for DIRE reconciliation
 entrypoint: run_check
 runtime: wasi-preview1
@@ -10,6 +10,7 @@ outputs: serviceradar.plugin_result.v1
 availability_authority: managing_controller
 capabilities:
   - get_config
+  - get_target_page
   - log
   - submit_result
   - http_request
@@ -17,6 +18,7 @@ capabilities:
   - action-result-ingest:v1
   - action-only:v1
   - artifact-staging:v1
+  - ncm-config-ingest:v1
 permissions:
   allowed_domains:
     - "*"
@@ -116,7 +118,7 @@ producer_schedules:
         - access_token
   - schedule_id: opentext-nom.config.retrieve
     label: Retrieve OpenText NOM stored config
-    description: Retrieves masked stored configurations for the configured devices before staging artifacts. Core downparses and deletes the staged objects after every ingest attempt. Never opens a device session.
+    description: Retrieves stored running and/or startup configurations for the configured devices and stages chunked serviceradar.ncm_config_batch.v1 artifacts. Core downparses and deletes the staged objects after every ingest attempt. Never opens a device session.
     action_id: opentext-nom.config.retrieve
     command_type: plugin.run_action
     schedule_type: interval
@@ -145,6 +147,18 @@ producer_schedules:
           type: string
         device_uid:
           type: string
+        config_kinds:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          default: [running]
+          items:
+            type: string
+            enum: [running, startup]
+        mask_secrets:
+          type: boolean
+          default: true
         devices:
           type: array
           minItems: 1
@@ -184,7 +198,106 @@ producer_schedules:
               fixed_grant_type: password
               allow_insecure_tls: "true"
     payload_template:
-      mode: running_config
+      mode: ncm_config_batch
+    redaction:
+      fields:
+        - credential_brokers
+        - authorization
+        - access_token
+  - schedule_id: opentext-nom.config.sync
+    label: Sync OpenText NOM stored configs (incremental)
+    description: Performs a bounded incremental sync of stored running and/or startup configurations for devices matched by an SRQL query. Uses per-device revision watermarks to skip unchanged configs and stages changed configs as chunked serviceradar.ncm_config_batch.v1 artifacts. Never opens a device session.
+    action_id: opentext-nom.config.sync
+    command_type: plugin.run_action
+    schedule_type: interval
+    default_cadence_seconds: 86400
+    min_cadence_seconds: 300
+    max_cadence_seconds: 2592000
+    jitter_seconds: 900
+    timeout_seconds: 1800
+    dispatch_scope: assignment
+    target_input:
+      entity: devices
+      query_param: target_query
+      fields_param: target_fields
+      max_items: 200
+    settings_schema:
+      type: object
+      additionalProperties: false
+      required:
+        - instance_id
+        - api_url
+        - target_query
+      properties:
+        instance_id:
+          type: string
+        nnm_url:
+          type: string
+          format: uri
+        token_url:
+          type: string
+          format: uri
+        api_url:
+          type: string
+          format: uri
+        request_timeout_seconds:
+          type: integer
+          default: 120
+        max_retries:
+          type: integer
+          default: 2
+        insecure_skip_verify:
+          type: boolean
+          default: false
+        target_query:
+          type: string
+        target_fields:
+          type: array
+        config_kinds:
+          type: array
+          minItems: 1
+          maxItems: 2
+          uniqueItems: true
+          default: [running]
+          items:
+            type: string
+            enum: [running, startup]
+        mask_secrets:
+          type: boolean
+          default: true
+        max_targets:
+          type: integer
+          default: 200
+          minimum: 1
+          maximum: 1000
+        run_budget_seconds:
+          type: integer
+          default: 1440
+          minimum: 60
+          maximum: 3600
+    credential_requirements:
+      nom_service_account:
+        required: true
+        resolution_location: agent
+        grants:
+          - name: ncm_config_sync
+            grant_type: oauth2_password_bearer
+            purpose: device_inventory
+            allow:
+              methods:
+                - POST
+              url_param: api_url
+            inject:
+              type: oauth2_password_bearer
+              url_param: api_url
+              token_url_param: token_url
+              token_method: POST
+              field_username: username
+              field_password: password
+              fixed_grant_type: password
+              allow_insecure_tls: "true"
+    payload_template:
+      mode: ncm_config_batch
     redaction:
       fields:
         - credential_brokers

@@ -38,6 +38,42 @@
       "description": "ServiceRadar device UID the retrieved config is recorded against. Only used by the config retrieve action.",
       "x-serviceradar-ui-advanced": true
     },
+    "config_kinds": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true,
+      "default": ["running"],
+      "items": {"type": "string", "enum": ["running", "startup"]},
+      "title": "NCM config kinds",
+      "description": "Stored configuration kinds to ingest from Network Automation (running and/or startup). Defaults to running.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "mask_secrets": {
+      "type": "boolean",
+      "default": true,
+      "title": "Mask secrets in stored configs",
+      "description": "Send -mask to Network Automation show config and mark entries secrets_masked=true (read-only compliance posture). Disable only for verbatim cut-over backups.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "max_targets": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 200,
+      "title": "Config sync: max targets per run",
+      "description": "Maximum number of devices processed per scheduled config sync run.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "run_budget_seconds": {
+      "type": "integer",
+      "minimum": 60,
+      "maximum": 3600,
+      "default": 1440,
+      "title": "Config sync: run budget (seconds)",
+      "description": "Maximum wall-clock duration spent calling Network Automation per scheduled config sync run.",
+      "x-serviceradar-ui-advanced": true
+    },
     "target_query": {
       "type": "string",
       "title": "Interface check: target devices (SRQL)",

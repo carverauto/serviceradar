@@ -22,9 +22,17 @@ filegroup(
 
 # Exercise the real native SDK host and the same sources compiled into Wasm.
 go_library(
+    name = "native_sdk_publicsuffix",
+    srcs = glob(["vendor/github.com/carverauto/serviceradar-sdk-go/v2/sdk/internal/publicsuffix/*.go"]),
+    embedsrcs = glob(["vendor/github.com/carverauto/serviceradar-sdk-go/v2/sdk/internal/publicsuffix/data/*"]),
+    importpath = "github.com/carverauto/serviceradar-sdk-go/v2/sdk/internal/publicsuffix",
+)
+
+go_library(
     name = "native_sdk",
     srcs = glob(["vendor/github.com/carverauto/serviceradar-sdk-go/v2/sdk/*.go"]),
     importpath = "github.com/carverauto/serviceradar-sdk-go/v2/sdk",
+    deps = [":native_sdk_publicsuffix"],
 )
 
 go_test(
