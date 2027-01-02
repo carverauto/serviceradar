@@ -116,7 +116,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
       assert {:refused, :invalid_ncm_config_kind, _meta} =
                PluginIngestor.ingest(ncm_batch([missing_kind]), attested_status(),
                  defer_artifact_cleanup: true,
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
                  artifact_fetcher: fn _ -> flunk("must not fetch without config_kind") end
                )
 
@@ -140,8 +143,13 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
       assert {:refused, :invalid_ncm_config_kind, _meta} =
                PluginIngestor.ingest(legacy_envelope_in_batch, attested_status(),
                  defer_artifact_cleanup: true,
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
-                 artifact_fetcher: fn _ -> flunk("must not accept running_configs in v1 batch") end
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
+                 artifact_fetcher: fn _ ->
+                   flunk("must not accept running_configs in v1 batch")
+                 end
                )
     end
   end
@@ -176,7 +184,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
       assert {:refused, :ncm_config_capability_missing, _meta} =
                PluginIngestor.ingest(ncm_batch([entry]), %{agent_id: "agent-01"},
                  defer_artifact_cleanup: true,
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
                  artifact_fetcher: fn _ -> flunk("must not fetch without provenance") end
                )
 
@@ -184,7 +195,9 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
                PluginIngestor.ingest(ncm_batch([entry]), attested_status(),
                  defer_artifact_cleanup: true,
                  package_loader: pkg_loader({:error, :db_unavailable}),
-                 artifact_fetcher: fn _ -> flunk("must not fetch on transient package lookup error") end
+                 artifact_fetcher: fn _ ->
+                   flunk("must not fetch on transient package lookup error")
+                 end
                )
 
       legacy_key = "agent-artifacts/agent-01/#{@assign_id}/opentext-nom/running-config/1001"
@@ -259,7 +272,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
       assert {:refused, :running_config_artifact_key_invalid, _meta} =
                PluginIngestor.ingest(ncm_batch([mismatched_kind]), attested_status(),
                  defer_artifact_cleanup: true,
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
                  artifact_fetcher: fn _ -> flunk("must not fetch mismatched kind key") end
                )
 
@@ -277,7 +293,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
       assert {:refused, :running_config_artifact_key_invalid, _meta} =
                PluginIngestor.ingest(ncm_batch([legacy_key_in_canonical]), attested_status(),
                  defer_artifact_cleanup: true,
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
                  artifact_fetcher: fn _ -> flunk("canonical must not accept legacy key") end
                )
 
@@ -335,7 +354,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
 
       assert {:refused, :ncm_config_inline_body_forbidden, _meta} =
                PluginIngestor.ingest(sanitized, attested_status(),
-                 package_loader: pkg_loader({:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}),
+                 package_loader:
+                   pkg_loader(
+                     {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])}
+                   ),
                  artifact_fetcher: fn _ -> flunk("must not fetch when inline body present") end,
                  artifact_deleter: fn ^key ->
                    send(parent, {:deleted, key})

@@ -155,7 +155,11 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.SupersedeCheck do
     srql_opts = Keyword.take(opts, [:actor, :srql_resolver])
 
     Enum.reduce_while(profiles, {:ok, false}, fn profile, acc ->
-      case TargetResolver.resolve_target_query(profile.target_query, profile.vendor_syntax, srql_opts) do
+      case TargetResolver.resolve_target_query(
+             profile.target_query,
+             profile.vendor_syntax,
+             srql_opts
+           ) do
         {:ok, targets} ->
           if Enum.any?(targets, &(&1.device_uid == device_uid)) do
             {:halt, {:ok, true}}

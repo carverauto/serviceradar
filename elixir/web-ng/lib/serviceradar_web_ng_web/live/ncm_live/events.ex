@@ -208,15 +208,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
   def handle_filter_revisions(params, socket) when is_map(params) do
     filters =
-      Forms.default_revision_filters()
-      |> Map.merge(
-        Map.take(params, [
-          "transport_used",
-          "secrets_masked",
-          "external_revision_id",
-          "sort_by",
-          "sort_dir"
-        ])
+      Map.merge(
+        Forms.default_revision_filters(),
+        Map.take(params, ["transport_used", "secrets_masked", "external_revision_id", "sort_by", "sort_dir"])
       )
 
     {:noreply,

@@ -62,6 +62,7 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmSupersedeAndLookupTest do
   end
 
   defmodule StubSrqlResolver do
+    @moduledoc false
     def resolve([%{entity: "devices", query: query}], _opts) do
       send(self(), {:srql_query, query})
 
@@ -144,7 +145,9 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmSupersedeAndLookupTest do
       assert :ok =
                PluginIngestor.ingest(batch, attested_status(),
                  package_loader: approved_pkg_loader(),
-                 device_resolver: fn %{"serial" => "SN-ENTRY-99"} -> {:ok, "sr:entry-resolved"} end,
+                 device_resolver: fn %{"serial" => "SN-ENTRY-99"} ->
+                   {:ok, "sr:entry-resolved"}
+                 end,
                  supersede_checker: fn _uid, _kind -> false end,
                  artifact_fetcher: fn ^key -> {:ok, @body} end,
                  artifact_deleter: fn ^key -> :ok end,
@@ -178,7 +181,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmSupersedeAndLookupTest do
       parent = self()
 
       assert {:ok, false} =
-               SupersedeCheck.superseded?("sr:core-01.example.net", :scoped_gnmi, "wasm:oxidized-ncm",
+               SupersedeCheck.superseded?(
+                 "sr:core-01.example.net",
+                 :scoped_gnmi,
+                 "wasm:oxidized-ncm",
                  capture_query_fn: fn _sql, _params -> {:ok, %{rows: [[other_profile_id]]}} end,
                  profiles_loader: fn -> {:ok, [gnmi_profile]} end,
                  srql_resolver: StubSrqlResolver
@@ -199,7 +205,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmSupersedeAndLookupTest do
       end
 
       assert {:ok, true} =
-               SupersedeCheck.superseded?("sr:core-01.example.net", :scoped_gnmi, "wasm:oxidized-ncm",
+               SupersedeCheck.superseded?(
+                 "sr:core-01.example.net",
+                 :scoped_gnmi,
+                 "wasm:oxidized-ncm",
                  capture_query_fn: fn _sql, _params -> {:ok, %{rows: [[profile_id]]}} end,
                  profiles_loader: fn -> {:ok, [gnmi_profile]} end,
                  srql_resolver: StubSrqlResolver,
@@ -207,7 +216,10 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmSupersedeAndLookupTest do
                )
 
       assert_received {:srql_query, "in:devices role:router"}
-      assert_received {:published_metric, "metrics.ncm.external_ingest", %MetricBatch{metrics: [metric]}}
+
+      assert_received {:published_metric, "metrics.ncm.external_ingest",
+                       %MetricBatch{metrics: [metric]}}
+
       assert metric.name == "serviceradar.ncm.external_ingest.superseded"
       tags = Map.new(metric.tags, &{&1.key, &1.value})
       assert tags["device_uid"] == "sr:core-01.example.net"

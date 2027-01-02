@@ -224,7 +224,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
               </div>
               <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-sr-muted">
                 <span>
-                  Source: <strong class="font-mono text-sr-ink">{Map.get(@selected_revision, :source)}</strong>
+                  Source:
+                  <strong class="font-mono text-sr-ink">{Map.get(@selected_revision, :source)}</strong>
                 </span>
                 <%= if ext_id = Map.get(@selected_revision, :external_revision_id) do %>
                   <span>

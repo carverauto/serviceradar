@@ -345,7 +345,8 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
 
         Enum.map(entries, fn
           entry when is_map(entry) ->
-            {:legacy, %{"labels" => Map.put(scoped, "kind", "running_config"), "details" => entry}}
+            {:legacy,
+             %{"labels" => Map.put(scoped, "kind", "running_config"), "details" => entry}}
 
           _invalid ->
             {:legacy, %{"labels" => Map.put(scoped, "kind", "running_config"), "details" => %{}}}
@@ -437,7 +438,8 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
     string_or_nil(Map.get(labels, "assignment_id") || Map.get(labels, :assignment_id))
   end
 
-  defp extract_device_uid(payload, :canonical), do: payload |> details_map() |> Map.get("device_uid")
+  defp extract_device_uid(payload, :canonical),
+    do: payload |> details_map() |> Map.get("device_uid")
 
   defp extract_device_uid(payload, :legacy) do
     details = details_map(payload)
@@ -454,7 +456,8 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
     end
   end
 
-  defp artifact_object_key(payload), do: payload |> artifact_meta() |> Map.get("object_key") |> string_or_nil()
+  defp artifact_object_key(payload),
+    do: payload |> artifact_meta() |> Map.get("object_key") |> string_or_nil()
 
   defp artifact_sha256(payload) do
     payload |> details_map() |> Map.get("content_hash") |> string_or_nil() ||

@@ -189,6 +189,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     import ServiceRadar.Policies
 
     system_bypass()
+
     action_with_permission(
       [:create, :touch_verified, :mark_secrets_masked, :reconcile_v2],
       @write_check

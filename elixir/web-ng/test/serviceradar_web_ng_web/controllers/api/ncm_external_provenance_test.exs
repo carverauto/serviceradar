@@ -1,8 +1,6 @@
 defmodule ServiceRadarWebNGWeb.Api.NcmExternalProvenanceTest do
   use ExUnit.Case, async: true
 
-  @moduletag :db_free
-
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.NetworkConfig.Capture
@@ -14,6 +12,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmExternalProvenanceTest do
   alias ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents
   alias ServiceRadarWebNGWeb.NcmLive.ProfilesComponents
   alias ServiceRadarWebNGWeb.OpenAPI.NcmSpec
+
+  @moduletag :db_free
 
   defp view_scope do
     %{

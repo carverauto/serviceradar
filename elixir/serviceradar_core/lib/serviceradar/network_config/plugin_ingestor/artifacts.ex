@@ -23,7 +23,8 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
   @artifact_timeout 30_000
   @allowed_config_kinds ~w(running startup scoped_gnmi)
 
-  @type expected_key :: {:canonical, atom() | String.t() | nil} | {:legacy, atom() | String.t() | nil}
+  @type expected_key ::
+          {:canonical, atom() | String.t() | nil} | {:legacy, atom() | String.t() | nil}
 
   @doc """
   Fetches the staged configuration artifact for an extracted reference,

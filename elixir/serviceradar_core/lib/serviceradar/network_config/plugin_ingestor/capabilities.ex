@@ -205,7 +205,11 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Capabilities do
   defp not_found_error?(_other), do: false
 
   defp sanitize_ncm_map(payload) do
-    details_key = if Map.has_key?(payload, :details) and not Map.has_key?(payload, "details"), do: :details, else: "details"
+    details_key =
+      if Map.has_key?(payload, :details) and not Map.has_key?(payload, "details"),
+        do: :details,
+        else: "details"
+
     raw_details = Map.get(payload, details_key)
 
     case decode_details(raw_details) do
