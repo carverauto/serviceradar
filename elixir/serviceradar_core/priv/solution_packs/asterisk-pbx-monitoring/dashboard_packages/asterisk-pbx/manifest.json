@@ -5,9 +5,7 @@
   "vendor": "ServiceRadar",
   "description": "Monitor Asterisk PBX SIP signaling probes, RTT latency trends, transport status codes, and ARI endpoint availability.",
   "capabilities": [
-    "srql.execute",
-    "dashboard.preferences.read",
-    "dashboard.preferences.write"
+    "srql.execute"
   ],
   "data_frames": [
     {
@@ -108,7 +106,7 @@
     "artifact": "renderer.js",
     "trust": "trusted",
     "entrypoint": "mountDashboard",
-    "sha256": "88e8ff67bf02ca7c226e4cb4deb565ffa4a3213f385f4ea0db99632fc9192bac"
+    "sha256": "97992edacd7cae1657fe1e1fef9cdae664b59d9d494b392861c24330fe9b1892"
   },
   "schema_version": 1
 }

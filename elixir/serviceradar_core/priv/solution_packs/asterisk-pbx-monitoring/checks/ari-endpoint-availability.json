@@ -9,7 +9,7 @@
     "window_seconds": 300
   },
   "credential_slots": [],
-  "description": "Compares the latest Asterisk ARI online endpoint count reported in the last 15 minutes against min_endpoints_online.",
+  "description": "Compares the lowest per-PBX Asterisk ARI online endpoint count reported in the last 15 minutes against min_endpoints_online.",
   "edges": [
     {
       "id": "e1",
@@ -44,12 +44,12 @@
     {
       "config": {
         "limit": 1,
-        "query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_online\" time:last_15m sort:timestamp:desc limit:1",
+        "query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_online\" time:last_15m sort:value:asc limit:1",
         "result_mode": "first_row"
       },
       "id": "ari_online",
       "kind": "srql_query",
-      "label": "ARI Endpoints Online"
+      "label": "Lowest ARI Endpoints Online"
     },
     {
       "config": {

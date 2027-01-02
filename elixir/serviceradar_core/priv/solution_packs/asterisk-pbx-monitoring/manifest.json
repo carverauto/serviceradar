@@ -44,16 +44,16 @@
   "credential_slots": [],
   "description": "Monitors Asterisk PBX SIP signaling health, RTT latency thresholds, and ARI endpoint availability using telemetry from the Asterisk Wasm plugin, bundled with an SDK browser-module dashboard and an authored overview fallback.",
   "files": {
-    "README.md": "ddcb70f7dd7589d5648081e7a0809975be29e814d31572f856abdfd588ab689e",
+    "README.md": "080efec8cba75af21edbff93ca055cdadbd03a309160ea803e959b46d015b1e0",
     "assets/architecture.svg": "f4d2d5b632f2acc33af215ccebda4e739441e220f8d75dd62be3c4bff280e747",
-    "checks/ari-endpoint-availability.json": "aa008fa42a1b3884478a0cc620989b3390a8b2fe54ca02932fd0f71b0a7893b0",
-    "checks/sip-signaling-health.json": "17e07d77e8c21b45deaf64797d1f1ef05fb5557eb0cc4feff5ad2a0f3dbaba88",
-    "dashboard_packages/asterisk-pbx/manifest.json": "1d122d598f1e409d582ac96e471c1ec3d2ecbf4b82a569f76b8248e03bbe6898",
-    "dashboard_packages/asterisk-pbx/renderer.js": "88e8ff67bf02ca7c226e4cb4deb565ffa4a3213f385f4ea0db99632fc9192bac",
+    "checks/ari-endpoint-availability.json": "39014d70d1d00846306daccef1a65c604adf63f04d607d569feb7e40f6c0517a",
+    "checks/sip-signaling-health.json": "501edfd8e1f847032afaf01a02a972f7494cb473dcd07b8da34feb56a4579284",
+    "dashboard_packages/asterisk-pbx/manifest.json": "4b1e259430c88e0b1f29592e2d2ecfa295a4b250707b56e732ab6e4305bd057f",
+    "dashboard_packages/asterisk-pbx/renderer.js": "97992edacd7cae1657fe1e1fef9cdae664b59d9d494b392861c24330fe9b1892",
     "dashboards/asterisk-pbx-overview.json": "07d9b341c7c9d3eb1fda1b3f6dc29be356c4d6bb2e3c67bd82d3f39f8ef1aa14",
-    "rules/asterisk-endpoints-degraded-alert.json": "cd73fa0b3dc1106da2f124e28575944ff468ce4b2c543f292696144caff29182",
+    "rules/asterisk-endpoints-degraded-alert.json": "ceaee6fd10d2a8f5f22b78c7da423cd1354d020f7b7cacf2e96ff6ac37a5c8b0",
     "rules/asterisk-sip-degraded-alert.json": "1e1199d9c726bfef3431682e745522c649ba8b7d3544af26e7e184d66fb567e0",
-    "rules/asterisk-sip-down-alert.json": "81c20e93f46ebcc9318a68581739d15b69258ee41ba870749ca650f5672476ff"
+    "rules/asterisk-sip-down-alert.json": "2444f37fc160d34fa248ce644e529872331b2cc7a37c1d9d381fe670e696ab43"
   },
   "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjM2IiBoZWlnaHQ9IjM2IiByeD0iOCIgZmlsbD0iIzBmMTcyYSIvPjxjaXJjbGUgY3g9IjI0IiBjeT0iMjQiIHI9IjEyIiBmaWxsPSIjMDI4NGM3IiBvcGFjaXR5PSIwLjIyIi8+PGxpbmUgeDE9IjI0IiB5MT0iMTIiIHgyPSIyNCIgeTI9IjM2IiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMTMuNiIgeTE9IjE4IiB4Mj0iMzQuNCIgeTI9IjMwIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMzQuNCIgeTE9IjE4IiB4Mj0iMTMuNiIgeTI9IjMwIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIzLjUiIGZpbGw9IiNlMGYyZmUiLz48L3N2Zz4=",
   "id": "io.serviceradar.asterisk-pbx-monitoring",

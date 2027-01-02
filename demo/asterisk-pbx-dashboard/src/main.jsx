@@ -1,10 +1,12 @@
-import React, {useMemo, useState} from "react"
+import React, {useMemo} from "react"
 import {
   mountReactDashboard,
+  useDashboardFrame,
   useDashboardSettings,
   useDashboardSrql,
   useDashboardTheme,
   useFrameRows,
+  useFrameRowsFromFrame,
 } from "@carverauto/serviceradar-dashboard-sdk/react"
 
 import {
@@ -13,6 +15,7 @@ import {
   buildSrqlQuery,
   formatMs,
   formatTimestamp,
+  parseEffectiveFilters,
   summarizeAsteriskTelemetry,
   toNumber,
 } from "./asterisk.js"
@@ -53,7 +56,7 @@ function palette(dark) {
 }
 
 function statusColor(colors, state) {
-  if (state === "healthy" || state === "up" || state === "normal") return colors.ok
+  if (state === "up" || state === "normal") return colors.ok
   if (state === "degraded" || state === "warning") return colors.warn
   if (state === "down" || state === "critical") return colors.crit
   return colors.muted
@@ -115,50 +118,46 @@ function SipRttChart({points, warnMs, critMs, colors}) {
       <text x={geom.padLeft - 6} y={geom.padTop + geom.innerH} textAnchor="end" fontSize="10" fill={colors.muted}>
         0
       </text>
-      {geom.warnY !== null && (
-        <g>
-          <line
-            x1={geom.padLeft}
-            y1={geom.warnY}
-            x2={geom.padLeft + geom.innerW}
-            y2={geom.warnY}
-            stroke={colors.warn}
-            strokeDasharray="4 4"
-            strokeWidth="1.2"
-          />
-          <text
-            x={geom.padLeft + geom.innerW}
-            y={Math.max(12, geom.warnY - 4)}
-            textAnchor="end"
-            fontSize="10"
-            fill={colors.warn}
-          >
-            warn {warnMs} ms
-          </text>
-        </g>
-      )}
-      {geom.critY !== null && (
-        <g>
-          <line
-            x1={geom.padLeft}
-            y1={geom.critY}
-            x2={geom.padLeft + geom.innerW}
-            y2={geom.critY}
-            stroke={colors.crit}
-            strokeDasharray="4 4"
-            strokeWidth="1.2"
-          />
-          <text
-            x={geom.padLeft + geom.innerW}
-            y={Math.max(12, geom.critY - 4)}
-            textAnchor="end"
-            fontSize="10"
-            fill={colors.crit}
-          >
-            crit {critMs} ms
-          </text>
-        </g>
-      )}
+      <g>
+        <line
+          x1={geom.padLeft}
+          y1={geom.warnY}
+          x2={geom.padLeft + geom.innerW}
+          y2={geom.warnY}
+          stroke={colors.warn}
+          strokeDasharray="4 4"
+          strokeWidth="1.2"
+        />
+        <text
+          x={geom.padLeft + geom.innerW}
+          y={Math.max(12, geom.warnY - 4)}
+          textAnchor="end"
+          fontSize="10"
+          fill={colors.warn}
+        >
+          warn {warnMs} ms
+        </text>
+      </g>
+      <g>
+        <line
+          x1={geom.padLeft}
+          y1={geom.critY}
+          x2={geom.padLeft + geom.innerW}
+          y2={geom.critY}
+          stroke={colors.crit}
+          strokeDasharray="4 4"
+          strokeWidth="1.2"
+        />
+        <text
+          x={geom.padLeft + geom.innerW}
+          y={Math.max(12, geom.critY - 4)}
+          textAnchor="end"
+          fontSize="10"
+          fill={colors.crit}
+        >
+          crit {critMs} ms
+        </text>
+      </g>
       <path d={geom.areaPath} fill={colors.accentSoft} />
       <path d={geom.linePath} fill="none" stroke={colors.accent} strokeWidth="2" strokeLinejoin="round" />
       {geom.coords.map((pt, idx) => (
@@ -182,14 +181,17 @@ export function Dashboard() {
   const settings = useDashboardSettings() || {}
   const srql = useDashboardSrql()
 
-  const probeRows = useFrameRows("probe_health", {decode: "auto"}) || []
-  const rttRows = useFrameRows("sip_rtt", {decode: "auto"}) || []
+  const probeFrame = useDashboardFrame("probe_health")
+  const rttFrame = useDashboardFrame("sip_rtt")
+  const probeRows = useFrameRowsFromFrame(probeFrame, {decode: "auto"}) || []
+  const rttRows = useFrameRowsFromFrame(rttFrame, {decode: "auto"}) || []
   const onlineRows = useFrameRows("ari_endpoints", {decode: "auto"}) || []
   const totalRows = useFrameRows("ari_endpoints_total", {decode: "auto"}) || []
 
-  const [timeRange, setTimeRange] = useState("last_1h")
-  const [hostFilter, setHostFilter] = useState("all")
-  const [checkFilter, setCheckFilter] = useState("all")
+  const {timeRange, hostFilter, checkFilter} = useMemo(
+    () => parseEffectiveFilters(probeFrame?.query || rttFrame?.query || ""),
+    [probeFrame?.query, rttFrame?.query],
+  )
 
   const warnMs = toNumber(settings.sip_rtt_warn_ms, 150) ?? 150
   const critMs = toNumber(settings.sip_rtt_crit_ms, 500) ?? 500
@@ -221,17 +223,14 @@ export function Dashboard() {
   }
 
   function applyTimeRange(nextRange) {
-    setTimeRange(nextRange)
     pushFrameQueries(nextRange, hostFilter, checkFilter)
   }
 
   function applyHostFilter(nextHost) {
-    setHostFilter(nextHost)
     pushFrameQueries(timeRange, nextHost, checkFilter)
   }
 
   function applyCheckFilter(nextCheck) {
-    setCheckFilter(nextCheck)
     pushFrameQueries(timeRange, hostFilter, nextCheck)
   }
 
@@ -251,7 +250,14 @@ export function Dashboard() {
     fontSize: 12,
   }
 
-  const overallColor = statusColor(colors, summary.overallState)
+  const probeCountColor =
+    summary.probesTotal === 0
+      ? colors.muted
+      : summary.probesUp === summary.probesTotal
+        ? colors.ok
+        : summary.probesUp === 0
+          ? colors.crit
+          : colors.warn
 
   return (
     <div
@@ -348,14 +354,14 @@ export function Dashboard() {
       >
         <div style={cardStyle}>
           <div style={{fontSize: 11, color: colors.muted, textTransform: "uppercase", letterSpacing: 0.5}}>
-            Overall PBX Probe Health
+            PBX Probes Up
           </div>
           <div style={{display: "flex", alignItems: "baseline", gap: 8, marginTop: 8}}>
-            <span style={{fontSize: 26, fontWeight: 700, color: overallColor, fontVariantNumeric: "tabular-nums"}}>
+            <span style={{fontSize: 26, fontWeight: 700, color: probeCountColor, fontVariantNumeric: "tabular-nums"}}>
               {summary.probesTotal > 0 ? `${summary.probesUp}/${summary.probesTotal}` : "--"}
             </span>
             <span style={{fontSize: 12, color: colors.muted}}>
-              {summary.overallState === "empty" ? "no probes" : `${summary.overallState}`}
+              {summary.probesTotal > 0 ? "up" : "no probes"}
             </span>
           </div>
         </div>

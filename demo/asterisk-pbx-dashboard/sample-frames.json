@@ -105,6 +105,17 @@
           "metadata": {"source": "plugin:asterisk"}
         },
         {
+          "timestamp": "2027-01-02T11:45:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 52.0,
+          "unit": "ms",
+          "tags": {"check": "sip_tcp", "transport": "tcp", "status_code": "200", "host": "pbx02.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
           "timestamp": "2027-01-02T11:50:00Z",
           "metric_name": "asterisk.sip.rtt_ms",
           "metric_type": "pbx",
@@ -135,6 +146,28 @@
           "value": 27.8,
           "unit": "ms",
           "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx01.example.com",
+          "target_device_ip": "192.0.2.10",
+          "value": 44.2,
+          "unit": "ms",
+          "tags": {"check": "sip_tcp", "transport": "tcp", "status_code": "200", "host": "pbx01.example.com"},
+          "metadata": {"source": "plugin:asterisk"}
+        },
+        {
+          "timestamp": "2027-01-02T12:00:00Z",
+          "metric_name": "asterisk.sip.rtt_ms",
+          "metric_type": "pbx",
+          "uid": "pbx02.example.com",
+          "target_device_ip": "192.0.2.11",
+          "value": 162.1,
+          "unit": "ms",
+          "tags": {"check": "sip_wss", "transport": "wss", "status_code": "200", "host": "pbx02.example.com"},
           "metadata": {"source": "plugin:asterisk"}
         }
       ]

@@ -5,7 +5,7 @@
   },
   "bucket_seconds": 60,
   "cooldown_seconds": 300,
-  "description": "Opens a critical alert when an Asterisk PBX probe reports down or SIP RTT crosses the critical threshold.",
+  "description": "Opens a critical alert when an Asterisk PBX SIP probe reports down or SIP RTT crosses the critical threshold.",
   "event": {
     "log_name": "alert.asterisk_pbx_monitoring.asterisk_sip_down",
     "message": "Asterisk PBX SIP signaling is down"

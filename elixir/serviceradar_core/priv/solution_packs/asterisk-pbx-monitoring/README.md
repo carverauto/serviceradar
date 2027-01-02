@@ -31,13 +31,13 @@ Metrics read from `timeseries_metrics` (`service_name: "asterisk"`,
 
 ## Checks (2)
 
-- `asterisk-sip-signaling-health` -- Combines probe reachability
-  (`asterisk.probe.up`) and worst SIP RTT (`asterisk.sip.rtt_ms`) over the last
-  15 minutes against `sip_rtt_warn_ms` (default `150`) and `sip_rtt_crit_ms`
-  (default `500`).
-- `asterisk-ari-endpoint-availability` -- Compares the latest
-  `asterisk.ari.endpoints_online` reading against `min_endpoints_online`
-  (default `1`).
+- `asterisk-sip-signaling-health` -- Combines SIP probe reachability
+  (`asterisk.probe.up` with `tags.check:(sip_wss,sip_tcp)`) and worst SIP RTT
+  (`asterisk.sip.rtt_ms`) over the last 15 minutes against `sip_rtt_warn_ms`
+  (default `150`) and `sip_rtt_crit_ms` (default `500`).
+- `asterisk-ari-endpoint-availability` -- Compares the lowest per-PBX
+  `asterisk.ari.endpoints_online` reading reported in the last 15 minutes
+  against `min_endpoints_online` (default `1`).
 
 Both checks leave `alert_policy.open_on_statuses` empty so the pack's alert
 rules own every incident.

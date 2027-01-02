@@ -8,11 +8,7 @@ export default defineDashboardConfig({
     vendor: "ServiceRadar",
     description:
       "Monitor Asterisk PBX SIP signaling probes, RTT latency trends, transport status codes, and ARI endpoint availability.",
-    capabilities: [
-      "srql.execute",
-      "dashboard.preferences.read",
-      "dashboard.preferences.write",
-    ],
+    capabilities: ["srql.execute"],
     data_frames: [
       {
         id: "probe_health",

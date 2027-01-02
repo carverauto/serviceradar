@@ -23,13 +23,30 @@ export function buildSrqlQuery(metricName, timeRange, hostFilter, checkFilter) {
   return parts.join(" ")
 }
 
+export function parseEffectiveFilters(query) {
+  const text = typeof query === "string" ? query : ""
+  const timeMatch = text.match(/(?:^|\s)time:([^\s]+)/)
+  const hostMatch = text.match(/(?:^|\s)target_device_ip:(?:"([^"]*)"|([^\s]+))/)
+  const checkMatch = text.match(/(?:^|\s)tags\.check:(?:"([^"]*)"|([^\s]+))/)
+
+  const rawTime = timeMatch?.[1] || "last_1h"
+  const rawHost = hostMatch?.[1] ?? hostMatch?.[2] ?? ""
+  const rawCheck = checkMatch?.[1] ?? checkMatch?.[2] ?? ""
+
+  return {
+    timeRange: rawTime,
+    hostFilter: rawHost || "all",
+    checkFilter: CHECK_MODES.includes(rawCheck) ? rawCheck : "all",
+  }
+}
+
 function escapeQuotes(value) {
   return String(value).replace(/["\\]/g, "")
 }
 
 export function extractTags(row) {
   if (!row || typeof row !== "object") return {}
-  const raw = row.tags ?? row.attributes
+  const raw = row.tags
   if (!raw) return {}
   if (typeof raw === "string") {
     try {
@@ -43,21 +60,19 @@ export function extractTags(row) {
 }
 
 export function extractHost(row) {
-  if (!row || typeof row !== "object") return "unknown"
-  const tags = extractTags(row)
-  return (
-    row.target_device_ip ||
-    tags.host ||
-    row.uid ||
-    row.device_id ||
-    "unknown"
-  )
+  if (!row || typeof row !== "object") return ""
+  return typeof row.target_device_ip === "string" ? row.target_device_ip.trim() : ""
+}
+
+function rowHostKey(row) {
+  return extractHost(row) || (typeof row?.uid === "string" ? row.uid.trim() : "") || "unknown"
 }
 
 export function extractDeviceLabel(row) {
   const tags = extractTags(row)
-  const ip = row?.target_device_ip || ""
-  const name = tags.host || tags.pbx || row?.uid || row?.device_id || ip || "unknown"
+  const ip = extractHost(row)
+  const uid = typeof row?.uid === "string" ? row.uid.trim() : ""
+  const name = tags.host || uid || ip || "unknown"
   if (ip && name !== ip) return `${name} (${ip})`
   return name
 }
@@ -95,7 +110,7 @@ export function formatMs(value) {
 function matchesFilter(row, hostFilter, checkFilter) {
   const host = extractHost(row)
   const tags = extractTags(row)
-  const check = tags.check || "unknown"
+  const check = tags.check || ""
   if (hostFilter && hostFilter !== "all" && host !== hostFilter) return false
   if (checkFilter && checkFilter !== "all" && check !== checkFilter) return false
   return true
@@ -125,18 +140,10 @@ export function summarizeAsteriskTelemetry({
   critMs = 500,
 }) {
   const allRows = [...probeRows, ...rttRows, ...onlineRows, ...totalRows]
-  const hostOptions = Array.from(
-    new Set(allRows.map(extractHost).filter((h) => h && h !== "unknown")),
-  ).sort()
-
-  const detectedChecks = Array.from(
-    new Set(
-      allRows
-        .map((r) => extractTags(r).check)
-        .filter((c) => typeof c === "string" && c.length > 0),
-    ),
-  )
-  const checkOptions = Array.from(new Set([...CHECK_MODES, ...detectedChecks]))
+  const hostSet = new Set(allRows.map(extractHost).filter(Boolean))
+  if (hostFilter && hostFilter !== "all") hostSet.add(hostFilter)
+  const hostOptions = Array.from(hostSet).sort()
+  const checkOptions = CHECK_MODES
 
   const fProbe = probeRows.filter((r) => matchesFilter(r, hostFilter, checkFilter))
   const fRtt = rttRows.filter((r) => matchesFilter(r, hostFilter, checkFilter))
@@ -146,15 +153,24 @@ export function summarizeAsteriskTelemetry({
   // Latest probe health per host + check
   const latestProbes = latestByKey(fProbe, (r) => {
     const tags = extractTags(r)
-    return `${extractHost(r)}|${tags.check || "unknown"}`
+    return `${rowHostKey(r)}|${tags.check || "unknown"}`
   })
   const probesUp = latestProbes.filter((r) => (toNumber(r.value, 0) || 0) >= 1).length
   const probesTotal = latestProbes.length
 
-  // Latest RTT per host + check
-  const rttByProbe = new Map()
-  for (const r of latestByKey(fRtt, (row) => `${extractHost(row)}|${extractTags(row).check || "unknown"}`)) {
-    rttByProbe.set(`${extractHost(r)}|${extractTags(r).check || "unknown"}`, r)
+  // RTT rows indexed by host + check + observation timestamp, plus latest per probe for RTT-only rows
+  const rttByProbeTs = new Map()
+  for (const r of fRtt) {
+    const ts = parseTimestampMs(r.timestamp)
+    if (ts > 0) {
+      const key = `${rowHostKey(r)}|${extractTags(r).check || "unknown"}|${ts}`
+      rttByProbeTs.set(key, r)
+    }
+  }
+
+  const latestRttByProbe = new Map()
+  for (const r of latestByKey(fRtt, (row) => `${rowHostKey(row)}|${extractTags(row).check || "unknown"}`)) {
+    latestRttByProbe.set(`${rowHostKey(r)}|${extractTags(r).check || "unknown"}`, r)
   }
 
   // Latest RTT stats + chronological sparkline points
@@ -163,7 +179,7 @@ export function summarizeAsteriskTelemetry({
       ts: parseTimestampMs(r.timestamp),
       timestamp: r.timestamp,
       value: toNumber(r.value, null),
-      host: extractHost(r),
+      host: rowHostKey(r),
       check: extractTags(r).check || "sip",
     }))
     .filter((p) => p.value !== null)
@@ -176,8 +192,8 @@ export function summarizeAsteriskTelemetry({
       : null
 
   // ARI endpoints latest per host
-  const latestOnline = latestByKey(fOnline, (r) => extractHost(r))
-  const latestTotal = latestByKey(fTotal, (r) => extractHost(r))
+  const latestOnline = latestByKey(fOnline, (r) => rowHostKey(r))
+  const latestTotal = latestByKey(fTotal, (r) => rowHostKey(r))
   const endpointsOnline =
     latestOnline.length > 0
       ? latestOnline.reduce((sum, r) => sum + (toNumber(r.value, 0) || 0), 0)
@@ -201,26 +217,27 @@ export function summarizeAsteriskTelemetry({
 
   // Detailed probe status table rows
   const probeKeys = new Set([
-    ...latestProbes.map((r) => `${extractHost(r)}|${extractTags(r).check || "unknown"}`),
-    ...Array.from(rttByProbe.keys()),
+    ...latestProbes.map((r) => `${rowHostKey(r)}|${extractTags(r).check || "unknown"}`),
+    ...Array.from(latestRttByProbe.keys()),
   ])
   const probeMap = new Map()
   for (const r of latestProbes) {
-    probeMap.set(`${extractHost(r)}|${extractTags(r).check || "unknown"}`, r)
+    probeMap.set(`${rowHostKey(r)}|${extractTags(r).check || "unknown"}`, r)
   }
 
   const tableRows = Array.from(probeKeys)
     .map((key) => {
       const pRow = probeMap.get(key)
-      const rRow = rttByProbe.get(key)
+      const pTs = pRow ? parseTimestampMs(pRow.timestamp) : 0
+      const rRow = pRow
+        ? (pTs > 0 ? rttByProbeTs.get(`${key}|${pTs}`) || null : null)
+        : latestRttByProbe.get(key) || null
       const base = pRow || rRow
       const pTags = extractTags(pRow)
       const rTags = extractTags(rRow)
       const upVal = pRow ? toNumber(pRow.value, null) : null
       const rttVal = rRow ? toNumber(rRow.value, null) : null
-      const ts = parseTimestampMs(pRow?.timestamp) >= parseTimestampMs(rRow?.timestamp)
-        ? pRow?.timestamp
-        : rRow?.timestamp
+      const ts = pRow ? pRow.timestamp : rRow?.timestamp
       let rttState = "normal"
       if (rttVal !== null) {
         if (rttVal >= critMs) rttState = "critical"
@@ -228,7 +245,7 @@ export function summarizeAsteriskTelemetry({
       }
       return {
         key,
-        host: extractHost(base),
+        host: rowHostKey(base),
         deviceLabel: extractDeviceLabel(base),
         check: pTags.check || rTags.check || "unknown",
         transport: rTags.transport || pTags.transport || "--",
@@ -240,15 +257,6 @@ export function summarizeAsteriskTelemetry({
       }
     })
     .sort((a, b) => a.host.localeCompare(b.host) || a.check.localeCompare(b.check))
-
-  let overallState = "empty"
-  if (probesTotal > 0) {
-    if (probesUp === 0) overallState = "down"
-    else if (probesUp < probesTotal) overallState = "degraded"
-    else if (latestRtt !== null && latestRtt >= critMs) overallState = "down"
-    else if (latestRtt !== null && latestRtt >= warnMs) overallState = "degraded"
-    else overallState = "healthy"
-  }
 
   return {
     hostOptions,
@@ -262,7 +270,6 @@ export function summarizeAsteriskTelemetry({
     modeStatus,
     rttPoints,
     tableRows,
-    overallState,
   }
 }
 
@@ -279,7 +286,7 @@ export function buildSparklineGeometry(points, width, height, warnMs, critMs) {
   }
 
   const maxData = Math.max(...points.map((p) => p.value), 10)
-  const maxY = Math.max(maxData * 1.15, warnMs * 1.1, 20)
+  const maxY = Math.max(maxData * 1.15, warnMs * 1.1, critMs * 1.1, 20)
   const minY = 0
   const yOf = (val) => padTop + innerH - ((Math.min(Math.max(val, minY), maxY) - minY) / (maxY - minY)) * innerH
 
@@ -319,7 +326,7 @@ export function buildSparklineGeometry(points, width, height, warnMs, critMs) {
     linePath,
     areaPath,
     coords,
-    warnY: warnMs <= maxY ? yOf(warnMs) : null,
-    critY: critMs <= maxY ? yOf(critMs) : null,
+    warnY: yOf(warnMs),
+    critY: yOf(critMs),
   }
 }

@@ -9,7 +9,7 @@
     "window_seconds": 300
   },
   "credential_slots": [],
-  "description": "Evaluates Asterisk PBX probe reachability and worst SIP RTT latency reported in timeseries_metrics over the last 15 minutes.",
+  "description": "Evaluates Asterisk PBX SIP probe reachability and worst SIP RTT latency reported in timeseries_metrics over the last 15 minutes.",
   "edges": [
     {
       "id": "e1",
@@ -89,22 +89,22 @@
     {
       "config": {
         "limit": 100,
-        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" time:last_15m limit:1",
+        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" tags.check:(sip_wss,sip_tcp) time:last_15m limit:1",
         "result_mode": "count"
       },
       "id": "fresh_probes",
       "kind": "srql_query",
-      "label": "Probes Reported"
+      "label": "SIP Probes Reported"
     },
     {
       "config": {
         "limit": 100,
-        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" value:0 time:last_15m",
+        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" tags.check:(sip_wss,sip_tcp) value:0 time:last_15m",
         "result_mode": "count"
       },
       "id": "down_probes",
       "kind": "srql_query",
-      "label": "Down Probes"
+      "label": "Down SIP Probes"
     },
     {
       "config": {
@@ -162,12 +162,12 @@
           {
             "field": "status",
             "key": "fresh",
-            "label": "Fresh Asterisk probes reported"
+            "label": "Fresh Asterisk SIP probes reported"
           },
           {
             "field": "status",
             "key": "down",
-            "label": "Failed Asterisk probes"
+            "label": "Failed Asterisk SIP probes"
           },
           {
             "field": "status",
@@ -182,7 +182,7 @@
               "down": "down"
             },
             "status": "down",
-            "summary": "At least one Asterisk PBX probe reported down in the last 15 minutes.",
+            "summary": "At least one Asterisk PBX SIP probe reported down in the last 15 minutes.",
             "verdict": "sip_probe_down"
           },
           {
@@ -191,7 +191,7 @@
               "down": "unknown"
             },
             "status": "unknown",
-            "summary": "The Asterisk failed-probe query returned no result.",
+            "summary": "The Asterisk failed-SIP-probe query returned no result.",
             "verdict": "sip_probe_query_failed"
           },
           {
@@ -203,7 +203,7 @@
               ]
             },
             "status": "unknown",
-            "summary": "No Asterisk PBX probe telemetry was reported in the last 15 minutes.",
+            "summary": "No Asterisk PBX SIP probe telemetry was reported in the last 15 minutes.",
             "verdict": "no_fresh_sip_telemetry"
           },
           {
@@ -232,7 +232,7 @@
               "rtt": "healthy"
             },
             "status": "healthy",
-            "summary": "All Asterisk probes are up and SIP RTT is within thresholds.",
+            "summary": "All Asterisk SIP probes are up and SIP RTT is within thresholds.",
             "verdict": "sip_signaling_healthy"
           },
           {
