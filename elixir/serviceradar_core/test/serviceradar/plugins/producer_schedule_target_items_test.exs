@@ -105,7 +105,9 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
 
   test "opentext-nom config.sync projects default NA identity fields and delivers up to 1000 items" do
     plugin_root = Path.expand("../../../../../go/cmd/wasm-plugins/opentext-nom", __DIR__)
-    {:ok, manifest} = plugin_root |> Path.join("plugin.yaml") |> File.read!() |> Manifest.from_yaml()
+
+    {:ok, manifest} =
+      plugin_root |> Path.join("plugin.yaml") |> File.read!() |> Manifest.from_yaml()
 
     sync_contract =
       Enum.find(manifest.producer_schedules, &(&1["schedule_id"] == "opentext-nom.config.sync"))
@@ -116,7 +118,8 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
     devices =
       Enum.map(1..250, fn idx ->
         %{
-          "uid" => "sr:00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(idx), 12, "0")}",
+          "uid" =>
+            "sr:00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(idx), 12, "0")}",
           "vendor" => "Arista",
           "model" => "DCS-7050SX3",
           "metadata" => %{
