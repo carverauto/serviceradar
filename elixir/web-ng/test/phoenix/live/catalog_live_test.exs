@@ -199,6 +199,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
         last_push: nil,
         last_pull: nil,
         last_dep_check_input: nil,
+        last_dep_check_opts: nil,
         dashboard_dep_status: :missing,
         stage_calls: 0
       }
@@ -235,8 +236,12 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       }
     end
 
-    def check_dependencies(manifest_or_deps, _opts) do
-      update_state(&Map.put(&1, :last_dep_check_input, manifest_or_deps))
+    def check_dependencies(manifest_or_deps, opts) do
+      update_state(fn st ->
+        st
+        |> Map.put(:last_dep_check_input, manifest_or_deps)
+        |> Map.put(:last_dep_check_opts, opts)
+      end)
 
       plugin_deps =
         cond do
@@ -380,8 +385,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
              dashboard_id: "io.example.ops-dashboard",
              dashboard_package_id: "00000000-0000-4000-8000-000000000977",
              route_slug: "example-ops",
-             action: :create,
-             diverged?: false,
+             action: :skipped_diverged,
+             diverged?: true,
+             existing: %{"route_slug" => "example-ops", "name" => "Custom Ops"},
              target: %{"route_slug" => "example-ops", "dashboard_id" => "io.example.ops-dashboard"}
            }
          ]
@@ -684,12 +690,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       {:noreply, socket} = CatalogLive.handle_event("open_install_wizard", %{"slug" => "bundled-dash"}, socket)
       {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
 
-      # Full manifest map (including resources.dashboard_packages) was passed to check_dependencies
+      # Full manifest map (including resources.dashboard_packages) and bundle identity opts
+      # were passed to check_dependencies.
       assert %{
                "resources" => %{"dashboard_packages" => [^bundled_entry]},
                "plugin_dependencies" => [],
                "dashboard_package_dependencies" => []
              } = CatalogStub.state().last_dep_check_input
+
+      assert Keyword.get(CatalogStub.state().last_dep_check_opts, :bundled_dashboard_packages) ==
+               [bundled_entry]
 
       step2_html = render_html(socket)
       assert step2_html =~ "wizard-stage-dashboard-packages-btn"
@@ -704,13 +714,21 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       assert staged_html =~ "/settings/dashboards/packages/00000000-0000-4000-8000-000000000977"
       refute staged_html =~ "wizard-stage-dashboard-packages-btn"
 
+      # R26: Disabled verified package renders distinct review-required status and hides stage button.
+      CatalogStub.update_state(&Map.put(&1, :dashboard_dep_status, :disabled_approval_required))
+      {:noreply, socket} = CatalogLive.handle_event("recheck_dependencies", %{}, socket)
+      disabled_html = render_html(socket)
+      assert disabled_html =~ "Disabled — Review Required"
+      assert disabled_html =~ "/settings/dashboards/packages/00000000-0000-4000-8000-000000000977"
+      refute disabled_html =~ "wizard-stage-dashboard-packages-btn"
+
       # Simulate admin enabling package in another tab, then clicking Recheck Dependencies
       CatalogStub.update_state(&Map.put(&1, :dashboard_dep_status, :satisfied))
       {:noreply, socket} = CatalogLive.handle_event("recheck_dependencies", %{}, socket)
       assert socket.assigns.wizard.dependency_report.ready? == true
       assert render_html(socket) =~ "Satisfied"
 
-      # Step 3 previews dashboard_package row with route_slug and dashboard_id
+      # Step 3 previews dashboard_package row with route_slug, dashboard_id, and accurate Keep Customized label (R29).
       {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)
       step3_doc = socket |> render_html() |> LazyHTML.from_fragment()
 
@@ -722,7 +740,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       pkg_text = LazyHTML.text(pkg_row)
       assert pkg_text =~ "dashboard_package"
       assert pkg_text =~ "example-ops (io.example.ops-dashboard)"
-      assert pkg_text =~ "create"
+      assert pkg_text =~ "skipped_diverged"
+      assert pkg_text =~ "Keep Customized"
+      refute pkg_text =~ "Keep Forked (managed: false)"
     end
 
     test "hides Create Credential in Settings link when a pack has no credential slots" do

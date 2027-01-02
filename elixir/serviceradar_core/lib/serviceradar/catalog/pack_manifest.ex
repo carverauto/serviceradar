@@ -31,7 +31,7 @@ defmodule ServiceRadar.Catalog.PackManifest do
   @allowed_zen_formats ~w(json protobuf otel_metrics)
   @allowed_dashboard_placements ~w(dashboard map custom)
   @allowed_dashboard_renderer_kinds ~w(browser_module browser_wasm)
-  @allowed_renderer_extensions ~w(.js .mjs .wasm)
+  @allowed_renderer_filenames ~w(renderer.js renderer.mjs renderer.wasm)
   @grid_columns 12
 
   @type diagnostic :: %{
@@ -670,7 +670,10 @@ defmodule ServiceRadar.Catalog.PackManifest do
              parse_bundled_dashboard_manifest(manifest_bytes, manifest_file),
            :ok <- verify_dashboard_renderer_kind(parsed_manifest, manifest_file),
            :ok <- verify_dashboard_package_identity(parsed_manifest, entry, manifest_file),
+           :ok <-
+             verify_dashboard_renderer_artifact(parsed_manifest, renderer_file, manifest_file),
            :ok <- verify_dashboard_renderer_digest(renderer_bytes, parsed_manifest, renderer_file),
+           {:ok, pkg_attrs} <- DashboardPackageImport.attrs_from_manifest(parsed_manifest),
            {:ok, resolved_name} <-
              resolve_optional_string_param(entry["name"], default_params, manifest_file, "$.name"),
            {:ok, resolved_settings} <-
@@ -680,10 +683,17 @@ defmodule ServiceRadar.Catalog.PackManifest do
                manifest_file,
                "$.settings"
              ) do
+        renderer_sha256 = String.downcase(parsed_manifest.renderer["sha256"])
+        normalized_manifest = Map.delete(pkg_attrs.manifest, "source")
+        manifest_sha256 = CanonicalJSON.sha256(normalized_manifest)
+
         item = %{
           entry: entry,
           manifest: parsed_manifest,
           raw_manifest: raw_manifest,
+          normalized_manifest: normalized_manifest,
+          manifest_sha256: manifest_sha256,
+          renderer_sha256: renderer_sha256,
           manifest_file: manifest_file,
           renderer_file: renderer_file,
           resolved_name: resolved_name,
@@ -753,6 +763,25 @@ defmodule ServiceRadar.Catalog.PackManifest do
     case errs do
       [] -> :ok
       list -> {:error, Enum.reverse(list)}
+    end
+  end
+
+  defp verify_dashboard_renderer_artifact(manifest, renderer_file, manifest_file) do
+    expected_artifact = manifest.renderer["artifact"]
+    actual_filename = Path.basename(renderer_file)
+
+    if is_binary(expected_artifact) and actual_filename == expected_artifact do
+      :ok
+    else
+      {:error,
+       [
+         diag(
+           manifest_file,
+           "$.renderer.artifact",
+           "renderer_artifact_mismatch",
+           "bundled dashboard renderer.artifact #{inspect(expected_artifact)} does not match renderer_file #{inspect(actual_filename)}"
+         )
+       ]}
     end
   end
 
@@ -1507,7 +1536,7 @@ defmodule ServiceRadar.Catalog.PackManifest do
               "manifest.json",
               "#{path}.renderer_file",
               "invalid_renderer_file",
-              "renderer_file #{inspect(renderer_file)} must match dashboard_packages/<slug>/<artifact>.(js|mjs|wasm)"
+              "renderer_file #{inspect(renderer_file)} must match dashboard_packages/<slug>/renderer.(js|mjs|wasm)"
             )
             |> check_if(
               not is_nil(manifest_slug) and not is_nil(renderer_slug) and
@@ -1582,10 +1611,8 @@ defmodule ServiceRadar.Catalog.PackManifest do
     if safe_relative_path?(path) do
       case String.split(path, "/") do
         ["dashboard_packages", slug, filename] ->
-          if Regex.match?(@slug_regex, slug) and
-               filename != "manifest.json" and
-               String.ends_with?(filename, @allowed_renderer_extensions),
-             do: slug
+          if Regex.match?(@slug_regex, slug) and filename in @allowed_renderer_filenames,
+            do: slug
 
         _ ->
           nil

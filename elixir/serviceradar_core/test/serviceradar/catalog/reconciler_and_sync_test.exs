@@ -1256,6 +1256,28 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       tree
     end
 
+    defp build_bundled_sdk_manifest(dash_id, version, renderer_sha, extra \\ %{}) do
+      Map.merge(
+        %{
+          "schema_version" => 1,
+          "id" => dash_id,
+          "name" => "Ops Dashboard",
+          "version" => version,
+          "renderer" => %{
+            "kind" => "browser_module",
+            "interface_version" => "dashboard-browser-module-v1",
+            "artifact" => "renderer.js",
+            "sha256" => renderer_sha,
+            "trust" => "trusted"
+          },
+          "data_frames" => [],
+          "capabilities" => ["srql.execute"],
+          "settings_schema" => %{}
+        },
+        extra
+      )
+    end
+
     defp build_bundled_dep_manifest(version, dash_id) do
       %{
         "pack_format_version" => 1,
@@ -1270,7 +1292,12 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             "version_constraint" => ">= 2.0.0",
             "route_slug" => "ops-map",
             "placement" => "map",
-            "name" => "Ops Map"
+            "name" => "Ops Map",
+            # R27: explicit entries must ignore legacy bundled/file aliases.
+            "bundled" => true,
+            "bundled?" => true,
+            "manifest_file" => "dashboard_packages/ignored/manifest.json",
+            "renderer_file" => "dashboard_packages/ignored/renderer.js"
           }
         ],
         "resources" => %{
@@ -1292,18 +1319,34 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       }
     end
 
-    test "DependencyChecker requires enabled+verified status and evaluates bundled and explicit constraints independently" do
-      manifest = build_bundled_dep_manifest("0.1.0", "io.example.ops-dashboard")
+    test "DependencyChecker enforces exact bundled identity, disabled state, explicit SemVer, and ignores R27 aliases" do
+      dash_id = "io.example.ops-dashboard"
+      manifest = build_bundled_dep_manifest("0.1.0", dash_id)
+      renderer_sha = String.duplicate("a", 64)
+      other_sha = String.duplicate("b", 64)
+      sdk_manifest = build_bundled_sdk_manifest(dash_id, "1.0.0", renderer_sha)
 
-      # Bundled 1.0.0 is enabled+verified, but explicit >= 2.0.0 map route is missing -> not ready and both preserved.
-      v1_only_loader = fn "io.example.ops-dashboard" ->
+      bundled_meta = [
+        %{
+          dashboard_id: dash_id,
+          version: "1.0.0",
+          renderer_sha256: renderer_sha,
+          normalized_manifest: sdk_manifest
+        }
+      ]
+
+      # Bundled 1.0.0 matches exact content_hash + normalized manifest (source field ignored),
+      # while explicit >= 2.0.0 map route is missing and ignores R27 bundled/file aliases.
+      v1_only_loader = fn ^dash_id ->
         [
           %{
             id: "pkg-v1",
-            dashboard_id: "io.example.ops-dashboard",
+            dashboard_id: dash_id,
             version: "1.0.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            content_hash: renderer_sha,
+            manifest: Map.put(sdk_manifest, "source", %{"repo" => "https://example.com/a"})
           }
         ]
       end
@@ -1315,7 +1358,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                 dashboard_review_path: "/settings/dashboards/packages",
                 dashboard_dependencies: [
                   %{
-                    dashboard_id: "io.example.ops-dashboard",
+                    dashboard_id: ^dash_id,
                     version_constraint: "== 1.0.0",
                     bundled?: true,
                     route_slug: "bundled-ops",
@@ -1326,9 +1369,11 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                     review_path: nil
                   },
                   %{
-                    dashboard_id: "io.example.ops-dashboard",
+                    dashboard_id: ^dash_id,
                     version_constraint: ">= 2.0.0",
                     bundled?: false,
+                    manifest_file: nil,
+                    renderer_file: nil,
                     route_slug: "ops-map",
                     placement: "map",
                     status: :missing,
@@ -1336,20 +1381,135 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                     review_path: "/settings/dashboards/packages"
                   }
                 ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: v1_only_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
+
+      # R20: same 1.0.0 with DIFFERENT renderer bytes -> :conflict (NOT :satisfied).
+      wrong_hash_loader = fn ^dash_id ->
+        [
+          %{
+            id: "pkg-v1-other-bytes",
+            dashboard_id: dash_id,
+            version: "1.0.0",
+            status: :enabled,
+            verification_status: "verified",
+            content_hash: other_sha,
+            manifest: build_bundled_sdk_manifest(dash_id, "1.0.0", other_sha)
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{
+                    bundled?: true,
+                    status: :conflict,
+                    matched_package_id: "pkg-v1-other-bytes"
+                  },
+                  %{bundled?: false, status: :missing}
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: wrong_hash_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
+
+      # R20: same 1.0.0 and same renderer hash, DIFFERENT normalized SDK manifest -> :conflict.
+      wrong_manifest_loader = fn ^dash_id ->
+        [
+          %{
+            id: "pkg-v1-other-manifest",
+            dashboard_id: dash_id,
+            version: "1.0.0",
+            status: :enabled,
+            verification_status: "verified",
+            content_hash: renderer_sha,
+            manifest:
+              build_bundled_sdk_manifest(dash_id, "1.0.0", renderer_sha, %{
+                "capabilities" => ["srql.execute", "api.proxy"]
+              })
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{
+                    bundled?: true,
+                    status: :conflict,
+                    matched_package_id: "pkg-v1-other-manifest"
+                  },
+                  %{bundled?: false, status: :missing}
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: wrong_manifest_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
+
+      # R20: missing expected bundle identity on a bundled dep fails closed (NOT :satisfied).
+      assert {:ok,
+              %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{bundled?: true, status: :conflict},
+                  %{bundled?: false, status: :missing}
+                ]
               }} = DependencyChecker.check(manifest, dashboard_packages_loader: v1_only_loader)
 
-      unverified_enabled_loader = fn "io.example.ops-dashboard" ->
+      # R26: verified disabled package reports :disabled_approval_required with matched_package_id.
+      disabled_verified_loader = fn ^dash_id ->
+        [
+          %{
+            id: "pkg-disabled-v1",
+            dashboard_id: dash_id,
+            version: "1.0.0",
+            status: :disabled,
+            verification_status: "verified",
+            content_hash: renderer_sha,
+            manifest: sdk_manifest
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{
+                    status: :disabled_approval_required,
+                    matched_package_id: "pkg-disabled-v1",
+                    review_path: "/settings/dashboards/packages"
+                  },
+                  %{status: :missing}
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: disabled_verified_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
+
+      unverified_enabled_loader = fn ^dash_id ->
         [
           %{
             id: "pkg-unverified-v1",
-            dashboard_id: "io.example.ops-dashboard",
+            dashboard_id: dash_id,
             version: "1.0.0",
             status: :enabled,
-            verification_status: "pending"
+            verification_status: "pending",
+            content_hash: renderer_sha,
+            manifest: sdk_manifest
           },
           %{
             id: "pkg-staged-v2",
-            dashboard_id: "io.example.ops-dashboard",
+            dashboard_id: dash_id,
             version: "2.0.0",
             status: :staged,
             verification_status: "verified"
@@ -1367,21 +1527,24 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                 ]
               }} =
                DependencyChecker.check(manifest,
-                 dashboard_packages_loader: unverified_enabled_loader
+                 dashboard_packages_loader: unverified_enabled_loader,
+                 bundled_dashboard_packages: bundled_meta
                )
 
-      both_enabled_loader = fn "io.example.ops-dashboard" ->
+      both_enabled_loader = fn ^dash_id ->
         [
           %{
             id: "pkg-v1",
-            dashboard_id: "io.example.ops-dashboard",
+            dashboard_id: dash_id,
             version: "1.0.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            content_hash: renderer_sha,
+            manifest: sdk_manifest
           },
           %{
             id: "pkg-v2",
-            dashboard_id: "io.example.ops-dashboard",
+            dashboard_id: dash_id,
             version: "2.1.0",
             status: :enabled,
             verification_status: "verified"
@@ -1410,7 +1573,10 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                   }
                 ]
               }} =
-               DependencyChecker.check(manifest, dashboard_packages_loader: both_enabled_loader)
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: both_enabled_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
 
       assert {:ok,
               %{
@@ -1418,7 +1584,10 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                 blocking_count: 2,
                 dashboard_dependencies: [%{status: :missing}, %{status: :missing}]
               }} =
-               DependencyChecker.check(manifest, dashboard_packages_loader: fn _ -> [] end)
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: fn _ -> [] end,
+                 bundled_dashboard_packages: bundled_meta
+               )
     end
 
     test "Reconciler blocks unsatisfied required dashboard packages and manages create/upgrade/divergence/detach/orphans safely" do
@@ -1739,6 +1908,213 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
 
       assert is_list(errors) and errors != []
       assert Agent.get(store, & &1.packs) == %{}
+    end
+
+    test "R18: installer without dashboard edit grant cannot update, reset, detach, or delete a public ownerless pack route" do
+      store = start_mem_store()
+      install_only_actor = operator_actor()
+
+      editor_actor = %{
+        id: "00000000-0000-4000-8000-000000000055",
+        email: "editor@example.com",
+        role: :operator,
+        permissions:
+          MapSet.new([
+            "catalog.view",
+            "catalog.packs.install",
+            "dashboards.packages.enable"
+          ])
+      }
+
+      enabled_v1_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v1",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.1.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      pack_v1 = build_dashboard_dep_pack("0.1.0")
+      pack_v2 = build_dashboard_dep_pack("0.2.0", dash_name: "Updated Upstream Name")
+      pack_removed = build_dashboard_dep_pack("0.3.0", dashboard_package_dependencies: [])
+
+      assert {:ok, _} =
+               Reconciler.reconcile(pack_v1, %{},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      # Ensure instance is public and ownerless.
+      inst = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst.visibility == :public
+      assert is_nil(inst.owner_id)
+
+      # Installer with only catalog.packs.install is denied update, detach, and delete.
+      assert {:error, %Forbidden{}} =
+               Reconciler.reconcile(pack_v2, %{},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert {:error, %Forbidden{}} =
+               Reconciler.reconcile(pack_removed, %{},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert {:error, %Forbidden{}} =
+               Reconciler.reconcile(
+                 pack_removed,
+                 %{"decisions" => %{"dashboard_package:example-ops" => "delete"}},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      # Customize the public ownerless instance -> installer without edit grant cannot reset it.
+      Agent.update(store, fn st ->
+        put_in(st, [:dashboard_instances, "example-ops", :name], "Other Operator Custom Name")
+      end)
+
+      assert {:error, %Forbidden{}} =
+               Reconciler.reconcile(
+                 pack_v2,
+                 %{"decisions" => %{"dashboard_package:example-ops" => "reset_to_upstream"}},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops", :name])) ==
+               "Other Operator Custom Name"
+
+      # Actor with dashboards.packages.enable CAN reset it.
+      assert {:ok, reset_res} =
+               Reconciler.reconcile(
+                 pack_v2,
+                 %{"decisions" => %{"dashboard_package:example-ops" => "reset_to_upstream"}},
+                 actor: editor_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :reset_to_upstream}] =
+               reset_res.dashboard_packages
+    end
+
+    test "R21: temporarily disabled optional dashboard package is neither orphaned nor dropped from resource_manifest on upgrade" do
+      store = start_mem_store()
+      actor = operator_actor()
+
+      optional_dep = %{
+        "dashboard_id" => "io.example.optional-dash",
+        "version_constraint" => ">= 0.1.0",
+        "required" => false,
+        "route_slug" => "optional-ops",
+        "placement" => "dashboard",
+        "name" => "Optional Ops"
+      }
+
+      pack_v1 = build_dashboard_dep_pack("0.1.0", dashboard_package_dependencies: [optional_dep])
+      pack_v2 = build_dashboard_dep_pack("0.2.0", dashboard_package_dependencies: [optional_dep])
+      pack_v3 = build_dashboard_dep_pack("0.3.0", dashboard_package_dependencies: [])
+
+      enabled_loader = fn "io.example.optional-dash" ->
+        [
+          %{
+            id: "pkg-opt-v1",
+            dashboard_id: "io.example.optional-dash",
+            version: "0.1.0",
+            status: :enabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok, _} =
+               Reconciler.reconcile(pack_v1, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_loader
+               )
+
+      Agent.update(store, fn st ->
+        put_in(st, [:dashboard_instances, "optional-ops", :owner_id], actor.id)
+      end)
+
+      # Disable the optional package and upgrade v1 -> v2.
+      disabled_loader = fn "io.example.optional-dash" ->
+        [
+          %{
+            id: "pkg-opt-v1",
+            dashboard_id: "io.example.optional-dash",
+            version: "0.1.0",
+            status: :disabled,
+            verification_status: "verified"
+          }
+        ]
+      end
+
+      assert {:ok, v2_res} =
+               Reconciler.reconcile(pack_v2, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: disabled_loader
+               )
+
+      assert v2_res.orphans == []
+
+      assert v2_res.installed_pack.resource_manifest["dashboard_packages"] == [
+               %{"dashboard_id" => "io.example.optional-dash", "route_slug" => "optional-ops"}
+             ]
+
+      inst_after_v2 = Agent.get(store, &get_in(&1, [:dashboard_instances, "optional-ops"]))
+      assert inst_after_v2.metadata["solution_pack"]["managed"] == true
+
+      # Removing the optional binding from the manifest in v3 DOES classify it as an orphan.
+      assert {:ok, v3_res} =
+               Reconciler.reconcile(pack_v3, %{},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: disabled_loader
+               )
+
+      assert [%{kind: :dashboard_package, route_slug: "optional-ops", action: :detach_orphan}] =
+               v3_res.orphans
+
+      assert v3_res.installed_pack.resource_manifest["dashboard_packages"] == []
+
+      inst_after_v3 = Agent.get(store, &get_in(&1, [:dashboard_instances, "optional-ops"]))
+      assert inst_after_v3.metadata["solution_pack"]["managed"] == false
+    end
+
+    test "R17: Ash.can/3 on DashboardInstance returns a tagged boolean tuple without CaseClauseError" do
+      inst = %ServiceRadar.Dashboards.DashboardInstance{
+        id: "00000000-0000-4000-8000-000000000801",
+        name: "Test Instance",
+        route_slug: "test-inst",
+        placement: :dashboard,
+        enabled: true,
+        visibility: :public,
+        owner_id: nil,
+        folder_id: nil
+      }
+
+      editor = %{
+        id: "00000000-0000-4000-8000-000000000802",
+        role: :operator,
+        permissions: MapSet.new(["dashboards.packages.enable"])
+      }
+
+      assert {:ok, true} = Ash.can({inst, :update}, editor, maybe_is: false)
+      assert {:ok, true} = Ash.can({inst, :destroy}, editor, maybe_is: false)
     end
   end
 end

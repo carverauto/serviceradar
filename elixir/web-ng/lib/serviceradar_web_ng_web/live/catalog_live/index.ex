@@ -297,18 +297,35 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
           case backend().stage_dashboard_packages(pack_ref, scope: socket.assigns.current_scope) do
             {:ok, %{staged: staged, dependency_report: dep_report}} ->
-              newly_staged = Enum.reject(staged, &(&1.result == :already_enabled))
+              newly_staged = Enum.filter(staged, &(&1.result == :written))
+
+              disabled =
+                Enum.filter(staged, fn item ->
+                  Map.get(item, :outcome) == "disabled_review_required" or
+                    item.result == :disabled_review_required
+                end)
+
+              already_enabled = Enum.filter(staged, &(&1.result == :already_enabled))
 
               flash_msg =
                 cond do
                   staged == [] ->
                     "No bundled dashboard packages to stage."
 
-                  newly_staged == [] ->
+                  newly_staged != [] and disabled != [] ->
+                    "Staged #{length(newly_staged)} dashboard package(s); #{length(disabled)} existing verified package(s) are disabled. Review and enable or re-enable them at /settings/dashboards/packages before installation."
+
+                  newly_staged != [] ->
+                    "Staged #{length(newly_staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
+
+                  disabled != [] ->
+                    "#{length(disabled)} bundled dashboard package(s) are already published and disabled. Review and re-enable them at /settings/dashboards/packages before installation."
+
+                  length(already_enabled) == length(staged) ->
                     "Bundled dashboard package(s) are already enabled and verified."
 
                   true ->
-                    "Staged #{length(newly_staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
+                    "Bundled dashboard package(s) are already staged and awaiting administrator approval at /settings/dashboards/packages."
                 end
 
               {:noreply,
@@ -1215,8 +1232,14 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
   defp check_wizard_dependencies(socket, wizard) do
     manifest = wizard_manifest_for_dep_check(wizard.pack)
+    bundled_pkgs = List.wrap(wizard.pack["bundled_dashboard_packages"])
 
-    case backend().check_dependencies(manifest, scope: socket.assigns.current_scope) do
+    opts = [
+      scope: socket.assigns.current_scope,
+      bundled_dashboard_packages: bundled_pkgs
+    ]
+
+    case backend().check_dependencies(manifest, opts) do
       {:ok, report} -> normalize_dependency_report(report)
       _ -> %{ready?: true, dependencies: [], dashboard_dependencies: []}
     end
@@ -1358,9 +1381,34 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
       "credential_slots" => List.wrap(manifest["credential_slots"]),
       "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"]),
       "dashboard_package_dependencies" => List.wrap(manifest["dashboard_package_dependencies"]),
-      "bundled_dashboard_packages" => List.wrap(resources["dashboard_packages"]),
+      "bundled_dashboard_packages" =>
+        enrich_bundled_dashboard_packages(
+          List.wrap(resources["dashboard_packages"]),
+          Map.get(validated, :dashboard_packages, [])
+        ),
       "manifest" => manifest
     }
+  end
+
+  defp enrich_bundled_dashboard_packages(entries, validated_items) do
+    items_by_key =
+      Map.new(validated_items, fn item ->
+        {{item.entry["dashboard_id"], item.entry["version"]}, item}
+      end)
+
+    Enum.map(entries, fn entry ->
+      case Map.get(items_by_key, {entry["dashboard_id"], entry["version"]}) do
+        %{renderer_sha256: r_sha, manifest_sha256: m_sha, normalized_manifest: norm} ->
+          Map.merge(entry, %{
+            "renderer_sha256" => r_sha,
+            "manifest_sha256" => m_sha,
+            "normalized_manifest" => norm
+          })
+
+        _ ->
+          entry
+      end
+    end)
   end
 
   defp default_repo_form do

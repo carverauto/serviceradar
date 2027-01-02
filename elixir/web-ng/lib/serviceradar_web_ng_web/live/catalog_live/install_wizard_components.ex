@@ -640,7 +640,10 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
                     )
                   ]}
                 >
-                  Keep Forked (managed: false)
+                  {if(item.kind == "dashboard_package",
+                    do: "Keep Customized",
+                    else: "Keep Forked (managed: false)"
+                  )}
                 </button>
                 <button
                   id={"decision-reset-#{item.dom_id}"}
@@ -847,10 +850,14 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
 
   defp dashboard_dep_badge_variant(:satisfied), do: "success"
   defp dashboard_dep_badge_variant(:staged_approval_required), do: "warning"
+  defp dashboard_dep_badge_variant(:disabled_approval_required), do: "warning"
+  defp dashboard_dep_badge_variant(:conflict), do: "error"
   defp dashboard_dep_badge_variant(_), do: "error"
 
   defp dashboard_dep_status_label(:satisfied), do: "Satisfied"
   defp dashboard_dep_status_label(:staged_approval_required), do: "Staged — Admin Approval Required"
+  defp dashboard_dep_status_label(:disabled_approval_required), do: "Disabled — Review Required"
+  defp dashboard_dep_status_label(:conflict), do: "Conflict — Different Artifact Published"
   defp dashboard_dep_status_label(_), do: "Missing"
 
   defp dashboard_dep_review_href(%{matched_package_id: id}) when is_binary(id) and id != "" do

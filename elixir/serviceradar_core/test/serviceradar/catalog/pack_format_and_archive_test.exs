@@ -540,6 +540,43 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
                violations,
                &(&1.file == "README.md" and &1.code == "gitlab_pat")
              )
+
+      # CLI parity (R25): additional forbidden keys, headers, token patterns, and standalone auth schemes.
+      asia_key = "ASIA" <> String.duplicate("9", 16)
+
+      short_jwt =
+        Enum.map_join(
+          [~s|{"a":"1"}|, ~s|{"b":"2"}|, "sig12345"],
+          ".",
+          &Base.url_encode64(&1, padding: false)
+        )
+
+      parity_tree = %{
+        "manifest.json" => ~s({"pack_format_version":1}),
+        "checks/parity.json" =>
+          Jason.encode!(%{
+            "passwd" => "synthetic-pw",
+            "token" => "synthetic-tok",
+            "x_api_key" => "synthetic-key",
+            "passphrase" => "synthetic-pass",
+            "headers" => %{"X-GitLab-Token" => "{{gitlab_slot}}"},
+            "aws_note" => "key #{asia_key}",
+            "jwt_note" => short_jwt,
+            "scheme_note" => "Bearer synthetic_token_123456"
+          })
+      }
+
+      assert {:error, parity_violations} = SecretFreeValidator.validate_pack_tree(parity_tree)
+      parity_codes_by_path = Map.new(parity_violations, &{&1.path, &1.code})
+
+      assert parity_codes_by_path["$.passwd"] == "forbidden_secret_key"
+      assert parity_codes_by_path["$.token"] == "forbidden_secret_key"
+      assert parity_codes_by_path["$.x_api_key"] == "forbidden_secret_key"
+      assert parity_codes_by_path["$.passphrase"] == "forbidden_secret_key"
+      assert parity_codes_by_path["$.headers.X-GitLab-Token"] == "forbidden_auth_header"
+      assert parity_codes_by_path["$.aws_note"] == "aws_access_key"
+      assert parity_codes_by_path["$.jwt_note"] == "jwt_literal"
+      assert parity_codes_by_path["$.scheme_note"] == "standalone_auth_scheme"
     end
   end
 
@@ -606,6 +643,10 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
       assert [pkg] = validated.dashboard_packages
       assert pkg.manifest.id == "io.example.ops-dashboard"
       assert pkg.manifest.version == "0.1.0"
+      assert pkg.renderer_sha256 == PackManifest.sha256_hex(renderer_js)
+      assert is_binary(pkg.manifest_sha256) and byte_size(pkg.manifest_sha256) == 64
+      assert is_map(pkg.normalized_manifest)
+      refute Map.has_key?(pkg.normalized_manifest, "source")
       assert pkg.resolved_name == "Example Ops"
       assert pkg.resolved_settings == %{"refresh_ms" => 5000}
 
@@ -759,6 +800,71 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
 
       assert {:error, cross_diags} = PackManifest.validate_manifest(cross_dir_manifest)
       assert Enum.any?(cross_diags, &(&1.code == "invalid_renderer_file"))
+
+      # R24: arbitrary filenames under dashboard_packages/<slug>/ and artifact mismatches are rejected.
+      unrelated_name_manifest =
+        tree["manifest.json"]
+        |> Jason.decode!()
+        |> put_in(
+          ["resources", "dashboard_packages", Access.at(0), "renderer_file"],
+          "dashboard_packages/example/unrelated.js"
+        )
+
+      assert {:error, unrelated_diags} = PackManifest.validate_manifest(unrelated_name_manifest)
+      assert Enum.any?(unrelated_diags, &(&1.code == "invalid_renderer_file"))
+
+      synthetic_jwt_like =
+        Enum.map_join(
+          [~s|{"alg":"HS256"}|, ~s|{"sub":"synthetic-demo"}|, "synthetic-signature"],
+          ".",
+          &Base.url_encode64(&1, padding: false)
+        )
+
+      unrelated_js = ~s|export function mount(){return "#{synthetic_jwt_like}";}\n|
+
+      unrelated_dash_manifest =
+        tree["dashboard_packages/example/manifest.json"]
+        |> Jason.decode!()
+        |> put_in(["renderer", "artifact"], "unrelated.js")
+        |> put_in(["renderer", "sha256"], PackManifest.sha256_hex(unrelated_js))
+        |> Jason.encode!(pretty: true)
+
+      {:ok, _m, unrelated_tree} =
+        PackManifest.refresh_manifest_digests(
+          unrelated_name_manifest,
+          tree
+          |> Map.delete("dashboard_packages/example/renderer.js")
+          |> Map.put("dashboard_packages/example/manifest.json", unrelated_dash_manifest)
+          |> Map.put("dashboard_packages/example/unrelated.js", unrelated_js)
+        )
+
+      assert {:error, unrelated_secret_violations} =
+               SecretFreeValidator.validate_pack_tree(unrelated_tree)
+
+      assert Enum.any?(
+               unrelated_secret_violations,
+               &(&1.file == "dashboard_packages/example/unrelated.js" and
+                   &1.code == "jwt_literal")
+             )
+
+      artifact_mismatch_dash_manifest =
+        tree["dashboard_packages/example/manifest.json"]
+        |> Jason.decode!()
+        |> put_in(["renderer", "artifact"], "renderer.mjs")
+        |> Jason.encode!(pretty: true)
+
+      {:ok, _m, artifact_mismatch_tree} =
+        PackManifest.refresh_manifest_digests(
+          Jason.decode!(tree["manifest.json"]),
+          Map.put(
+            tree,
+            "dashboard_packages/example/manifest.json",
+            artifact_mismatch_dash_manifest
+          )
+        )
+
+      assert {:error, artifact_diags} = PackManifest.validate_pack_tree(artifact_mismatch_tree)
+      assert Enum.any?(artifact_diags, &(&1.code == "renderer_artifact_mismatch"))
 
       dup_pkg_entry =
         tree["manifest.json"]

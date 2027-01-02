@@ -23,8 +23,20 @@ const DASHBOARD_PKG_DIR_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,126}$/
 const PACK_SLUG_REGEX = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CHECK_SLUG_REGEX = /^[a-z0-9][a-z0-9._-]{0,126}$/
 const DASHBOARD_SLUG_REGEX = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/
-const SEMVER_REGEX = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-const PESSIMISTIC_SEMVER_REGEX = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?$/
+const SEMVER_PRERELEASE_ID = "(?:0|[1-9]\\d*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+const SEMVER_PRERELEASE = `(?:${SEMVER_PRERELEASE_ID}(?:\\.${SEMVER_PRERELEASE_ID})*)`
+const SEMVER_BUILD = "[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*"
+const SEMVER_REGEX = new RegExp(
+  `^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${SEMVER_PRERELEASE})?(?:\\+${SEMVER_BUILD})?$`,
+)
+const PESSIMISTIC_SEMVER_REGEX = new RegExp(
+  `^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:\\.(?:0|[1-9]\\d*)(?:-${SEMVER_PRERELEASE})?(?:\\+${SEMVER_BUILD})?)?$`,
+)
+const ALLOWED_DASHBOARD_RENDERER_FILENAMES = new Set([
+  "renderer.js",
+  "renderer.mjs",
+  "renderer.wasm",
+])
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/
 const SHA256_HEX_CASE_INSENSITIVE_REGEX = /^[0-9a-fA-F]{64}$/
 const CONFIG_KEY_REGEX = /^[a-zA-Z][a-zA-Z0-9_]{0,126}$/
@@ -460,6 +472,7 @@ export function validatePackFiles(
 
   // 3. Config parameters
   const declaredConfigKeys = new Set<string>()
+  const configParamMeta = new Map<string, {type: string; hasDefault: boolean; defaultValue: unknown}>()
   if (manifestRaw.config !== undefined) {
     if (!Array.isArray(manifestRaw.config)) {
       issues.push({
@@ -481,6 +494,10 @@ export function validatePackFiles(
           return
         }
         const key = entry.key
+        const isNewKey =
+          typeof key === "string" &&
+          CONFIG_KEY_REGEX.test(key) &&
+          !declaredConfigKeys.has(key)
         if (typeof key !== "string" || !CONFIG_KEY_REGEX.test(key)) {
           issues.push({
             file: "manifest.json",
@@ -500,6 +517,7 @@ export function validatePackFiles(
         }
 
         const type = entry.type
+        let hasValidDefault = false
         if (typeof type !== "string" || !ALLOWED_CONFIG_TYPES.has(type)) {
           issues.push({
             file: "manifest.json",
@@ -508,7 +526,14 @@ export function validatePackFiles(
             message: `unsupported config type ${JSON.stringify(type)}`,
           })
         } else if (entry.default !== undefined && entry.default !== null) {
-          validateConfigScalarValue(entry.default, type, `${entryPath}.default`, issues)
+          hasValidDefault = validateConfigScalarValue(entry.default, type, `${entryPath}.default`, issues)
+        }
+        if (isNewKey && typeof key === "string" && typeof type === "string") {
+          configParamMeta.set(key, {
+            type,
+            hasDefault: hasValidDefault,
+            defaultValue: hasValidDefault ? entry.default : undefined,
+          })
         }
       })
     }
@@ -649,6 +674,7 @@ export function validatePackFiles(
           depPath,
           seenDashboardRouteSlugs,
           declaredConfigKeys,
+          configParamMeta,
           issues,
         )
       })
@@ -844,7 +870,8 @@ export function validatePackFiles(
       })
     }
 
-    const dashboardPackagesList = res.dashboard_packages ?? []
+    const hasDashboardPackages = Object.prototype.hasOwnProperty.call(res, "dashboard_packages")
+    const dashboardPackagesList = hasDashboardPackages ? res.dashboard_packages : []
     if (!Array.isArray(dashboardPackagesList)) {
       issues.push({
         file: "manifest.json",
@@ -924,7 +951,7 @@ export function validatePackFiles(
             file: "manifest.json",
             path: `${p}.renderer_file`,
             code: "invalid_dashboard_package_renderer_path",
-            message: `dashboard_packages.renderer_file ${JSON.stringify(item.renderer_file)} must match "dashboard_packages/<slug>/<artifact>.(js|mjs|wasm)"`,
+            message: `dashboard_packages.renderer_file ${JSON.stringify(item.renderer_file)} must match "dashboard_packages/<slug>/renderer.{js,mjs,wasm}"`,
           })
         } else if (manifestSlug !== null && rendererSlug !== manifestSlug) {
           issues.push({
@@ -949,6 +976,7 @@ export function validatePackFiles(
           p,
           seenDashboardRouteSlugs,
           declaredConfigKeys,
+          configParamMeta,
           issues,
         )
 
@@ -1229,8 +1257,7 @@ function extractDashboardRendererSlug(value: unknown): string | null {
   const [root, slug, filename] = segments
   if (root !== "dashboard_packages") return null
   if (!DASHBOARD_PKG_DIR_SLUG_REGEX.test(slug)) return null
-  if (!filename || filename === "." || filename === ".." || filename === "manifest.json") return null
-  if (![".js", ".mjs", ".wasm"].some((ext) => filename.endsWith(ext))) return null
+  if (!ALLOWED_DASHBOARD_RENDERER_FILENAMES.has(filename)) return null
   return slug
 }
 
@@ -1256,6 +1283,7 @@ function validateDashboardPackagePlacement(
   path: string,
   seenRouteSlugs: Set<string>,
   declaredConfigKeys: Set<string>,
+  configParamMeta: Map<string, {type: string; hasDefault: boolean; defaultValue: unknown}>,
   issues: PackValidationIssue[],
 ): void {
   if (entry.required !== undefined && typeof entry.required !== "boolean") {
@@ -1309,7 +1337,31 @@ function validateDashboardPackagePlacement(
         })
       }
     } else if (isPlainObject(entry.name) && "$pack_param" in entry.name) {
+      const refIssuesStart = issues.length
       validatePackParamRefs(entry.name, "manifest.json", `${path}.name`, declaredConfigKeys, issues)
+      if (issues.length === refIssuesStart) {
+        const paramKey = String(entry.name.$pack_param)
+        const meta = configParamMeta.get(paramKey)
+        if (!meta || !meta.hasDefault) {
+          issues.push({
+            file: "manifest.json",
+            path: `${path}.name`,
+            code: "missing_pack_param_default",
+            message: `name $pack_param "${paramKey}" must declare a usable default value`,
+          })
+        } else if (
+          meta.type !== "string" ||
+          typeof meta.defaultValue !== "string" ||
+          meta.defaultValue.trim() === ""
+        ) {
+          issues.push({
+            file: "manifest.json",
+            path: `${path}.name`,
+            code: "invalid_pack_param_type",
+            message: `name $pack_param "${paramKey}" must be a string parameter with a non-empty default (got type "${meta.type}")`,
+          })
+        }
+      }
     } else {
       issues.push({
         file: "manifest.json",
@@ -1328,8 +1380,15 @@ function validateDashboardPackagePlacement(
         code: "invalid_dashboard_package_settings",
         message: "settings must be a JSON object when provided",
       })
+    } else if ("$pack_param" in entry.settings) {
+      issues.push({
+        file: "manifest.json",
+        path: `${path}.settings`,
+        code: "invalid_dashboard_package_settings",
+        message: "settings must be an object; whole-settings $pack_param references are not supported because config parameters are scalars",
+      })
     } else {
-      validatePackParamRefs(entry.settings, "manifest.json", `${path}.settings`, declaredConfigKeys, issues)
+      validatePackParamRefs(entry.settings, "manifest.json", `${path}.settings`, declaredConfigKeys, issues, configParamMeta)
     }
   }
 }
@@ -1603,12 +1662,20 @@ function validateBundledDashboardRenderer(
     })
   }
 
+  const expectedArtifactBasename = pkg.rendererFile.split("/").pop() ?? ""
   if (typeof rawRenderer.artifact !== "string" || rawRenderer.artifact.trim() === "") {
     issues.push({
       file: pkg.manifestFile,
       path: "$.renderer.artifact",
       code: "missing_dashboard_renderer_artifact",
       message: "renderer.artifact must be a non-empty string",
+    })
+  } else if (rawRenderer.artifact.trim() !== expectedArtifactBasename) {
+    issues.push({
+      file: pkg.manifestFile,
+      path: "$.renderer.artifact",
+      code: "dashboard_renderer_artifact_mismatch",
+      message: `renderer.artifact ${JSON.stringify(rawRenderer.artifact)} must equal bundled renderer basename ${JSON.stringify(expectedArtifactBasename)}`,
     })
   }
 
@@ -2620,7 +2687,7 @@ function validateConfigScalarValue(
   type: string,
   path: string,
   issues: PackValidationIssue[],
-): void {
+): boolean {
   const ok =
     (type === "string" || type === "srql_filter")
       ? typeof val === "string"
@@ -2640,6 +2707,7 @@ function validateConfigScalarValue(
       message: `value ${JSON.stringify(val)} does not match declared config type "${type}"`,
     })
   }
+  return ok
 }
 
 function validatePackParamRefs(
@@ -2648,10 +2716,11 @@ function validatePackParamRefs(
   path: string,
   declaredConfigKeys: Set<string>,
   issues: PackValidationIssue[],
+  requireDefaultMeta?: Map<string, {type: string; hasDefault: boolean; defaultValue: unknown}>,
 ): void {
   if (Array.isArray(value)) {
     value.forEach((child, idx) =>
-      validatePackParamRefs(child, file, `${path}[${idx}]`, declaredConfigKeys, issues),
+      validatePackParamRefs(child, file, `${path}[${idx}]`, declaredConfigKeys, issues, requireDefaultMeta),
     )
     return
   }
@@ -2677,11 +2746,23 @@ function validatePackParamRefs(
         code: "undeclared_pack_param",
         message: `$pack_param references undeclared manifest.config key "${paramKey}"`,
       })
+      return
+    }
+    if (requireDefaultMeta) {
+      const meta = requireDefaultMeta.get(paramKey)
+      if (!meta || !meta.hasDefault) {
+        issues.push({
+          file,
+          path,
+          code: "missing_pack_param_default",
+          message: `$pack_param "${paramKey}" must declare a usable default value`,
+        })
+      }
     }
     return
   }
   for (const [k, child] of Object.entries(value)) {
-    validatePackParamRefs(child, file, `${path}.${k}`, declaredConfigKeys, issues)
+    validatePackParamRefs(child, file, `${path}.${k}`, declaredConfigKeys, issues, requireDefaultMeta)
   }
 }
 

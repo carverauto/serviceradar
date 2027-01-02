@@ -71,6 +71,8 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
        }}
     end
 
+    dash_manifest = Jason.decode!(tree["dashboard_packages/example/manifest.json"])
+
     loader = fn "io.example.ops-dashboard" ->
       [
         %{
@@ -78,7 +80,9 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
           dashboard_id: "io.example.ops-dashboard",
           version: "0.1.0",
           status: :staged,
-          verification_status: "verified"
+          verification_status: "verified",
+          content_hash: PackManifest.sha256_hex(renderer_js),
+          manifest: dash_manifest
         }
       ]
     end
@@ -184,10 +188,11 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
     refute inspect(details) =~ "function mount"
   end
 
-  test "reports verification_required for pending/failed publisher outcomes and skips re-staging already-enabled packages" do
+  test "reports verification_required for pending outcomes, delegates idempotent enabled packages to publisher, and reports disabled duplicates distinctly" do
     renderer_js = "export default function mount() { return 1; }\n"
     tree = build_bundled_dashboard_pack(renderer_js)
     renderer_sha = PackManifest.sha256_hex(renderer_js)
+    dash_manifest = Jason.decode!(tree["dashboard_packages/example/manifest.json"])
     scope = scope_with_permissions(["catalog.packs.install", "dashboards.packages.publish"])
 
     pending_publisher = fn _manifest, _renderer, _opts ->
@@ -216,6 +221,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
 
     assert_received {:audit_event, _}
 
+    # R19: publisher is ALWAYS called so manifest conflicts and missing-blob repair run.
     enabled_loader = fn "io.example.ops-dashboard" ->
       [
         %{
@@ -224,13 +230,29 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
           version: "0.1.0",
           status: :enabled,
           verification_status: "verified",
-          content_hash: renderer_sha
+          content_hash: renderer_sha,
+          manifest: dash_manifest
         }
       ]
     end
 
-    flunk_publisher = fn _manifest, _renderer, _opts ->
-      flunk("already enabled verified package must not be re-staged")
+    idempotent_publisher = fn _manifest, _renderer, _opts ->
+      send(self(), :publisher_called_for_enabled)
+
+      {:ok,
+       %{
+         package: %{
+           id: @package_id,
+           dashboard_id: "io.example.ops-dashboard",
+           version: "0.1.0",
+           status: :enabled,
+           verification_status: "verified",
+           content_hash: renderer_sha,
+           manifest: dash_manifest
+         },
+         instance: nil,
+         result: :idempotent_noop
+       }}
     end
 
     assert {:ok,
@@ -240,16 +262,106 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
                   id: @package_id,
                   status: :enabled,
                   verification_status: "verified",
-                  result: :already_enabled
+                  result: :already_enabled,
+                  outcome: "already_enabled"
                 }
               ],
               dependency_report: %{ready?: true}
             }} =
              Catalog.stage_dashboard_packages(tree,
                scope: scope,
-               package_publisher: flunk_publisher,
+               package_publisher: idempotent_publisher,
                audit_writer: AuditSpy,
                dashboard_packages_loader: enabled_loader
+             )
+
+    assert_received :publisher_called_for_enabled
+    refute_received {:audit_event, _}
+
+    # R26: verified disabled duplicate returns disabled_review_required (NOT staged or missing).
+    disabled_loader = fn "io.example.ops-dashboard" ->
+      [
+        %{
+          id: @package_id,
+          dashboard_id: "io.example.ops-dashboard",
+          version: "0.1.0",
+          status: :disabled,
+          verification_status: "verified",
+          content_hash: renderer_sha,
+          manifest: dash_manifest
+        }
+      ]
+    end
+
+    disabled_publisher = fn _manifest, _renderer, _opts ->
+      {:ok,
+       %{
+         package: %{
+           id: @package_id,
+           dashboard_id: "io.example.ops-dashboard",
+           version: "0.1.0",
+           status: :disabled,
+           verification_status: "verified",
+           content_hash: renderer_sha,
+           manifest: dash_manifest
+         },
+         instance: nil,
+         result: :idempotent_noop
+       }}
+    end
+
+    assert {:ok,
+            %{
+              staged: [
+                %{
+                  id: @package_id,
+                  status: :disabled,
+                  verification_status: "verified",
+                  result: :disabled_review_required,
+                  outcome: "disabled_review_required",
+                  review_path: "/settings/dashboards/packages/#{@package_id}"
+                }
+              ],
+              dependency_report: %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{
+                    status: :disabled_approval_required,
+                    matched_package_id: @package_id
+                  }
+                ]
+              }
+            }} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: disabled_publisher,
+               audit_writer: AuditSpy,
+               dashboard_packages_loader: disabled_loader
+             )
+
+    refute_received {:audit_event, _}
+  end
+
+  test "R28: expected_slug matches manifest slug strictly and rejects manifest id alias" do
+    tree = build_bundled_dashboard_pack("export default function mount() { return 1; }\n")
+    scope = scope_with_permissions(["catalog.packs.install", "dashboards.packages.publish"])
+
+    publisher = fn _manifest, _renderer, _opts ->
+      flunk("publisher must not be called on expected_slug mismatch")
+    end
+
+    assert {:error,
+            {:pack_slug_mismatch,
+             %{
+               expected: "io.example.bundled-dash",
+               actual_slug: "bundled-dash",
+               actual_id: "io.example.bundled-dash"
+             }}} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               expected_slug: "io.example.bundled-dash",
+               package_publisher: publisher,
+               audit_writer: AuditSpy
              )
 
     refute_received {:audit_event, _}

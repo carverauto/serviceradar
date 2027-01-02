@@ -23,26 +23,30 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
 
   @forbidden_keys MapSet.new(~w(
     password
+    passwd
     encrypted_password
     secret
     client_secret
     secret_key
     secret_payload
     encrypted_secret_payload
-    private_key
-    ssh_private_key
-    api_key
+    secret_access_key
+    token
     api_token
     access_token
     refresh_token
     bearer_token
     auth_token
     session_token
+    api_key
+    x_api_key
+    private_key
+    ssh_private_key
     access_key
     access_key_id
-    secret_access_key
     auth_passphrase
     priv_passphrase
+    passphrase
     community_string
     credential_secret_id
     credential_rule_id
@@ -80,6 +84,7 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
   @uuid_regex ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
   @dashboard_pkg_slug_regex ~r/\A[a-z0-9][a-z0-9-]{0,126}\z/
   @hex64_regex ~r/\A[0-9a-f]{64}\z/
+  @allowed_renderer_filenames ~w(renderer.js renderer.mjs renderer.wasm)
   @placeholder_only_regex ~r/\A\s*(?:\{\{\s*[a-zA-Z0-9._-]+\s*\}\}|\$\{\s*[a-zA-Z0-9._-]+\s*\})\s*\z/
 
   @token_patterns [
@@ -92,12 +97,16 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
     {"gitlab_pat", ~r/\bglpat-[A-Za-z0-9_-]{12,}\b/,
      "contains a GitLab personal access token literal"},
     {"slack_token", ~r/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/, "contains a Slack token literal"},
-    {"aws_access_key", ~r/\bAKIA[0-9A-Z]{16}\b/, "contains an AWS access key ID literal"},
-    {"jwt_literal", ~r/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/,
+    {"aws_access_key", ~r/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+     "contains an AWS access key ID literal"},
+    {"jwt_literal", ~r/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/,
      "contains a JWT token literal"},
     {"auth_header_literal",
      ~r/(?i)\bauthorization\s*:\s*(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)\s+(?!\{\{|\$\{)\S+/,
-     "contains a literal Authorization header value"}
+     "contains a literal Authorization header value"},
+    {"standalone_auth_scheme",
+     ~r/(?i)\A\s*(?:bearer|basic|aws4-hmac-sha256)\s+(?!\{\{|\$\{)[A-Za-z0-9._~+\/=-]{8,}/,
+     "contains a literal authentication scheme credential"}
   ]
 
   @header_auth_scheme_regex ~r/(?i)\A\s*(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)\s+(?!\{\{|\$\{)\S+/
@@ -169,7 +178,13 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
            renderer_bytes when is_binary(renderer_bytes) <- Map.get(file_map, renderer_file),
            true <- root_file_digest_matches?(root_files, renderer_file, renderer_bytes),
            true <- manifest_entry_digest_matches?(root_files, file_map, manifest_file),
-           true <- renderer_digest_matches_manifest?(file_map, manifest_file, renderer_bytes) do
+           true <-
+             renderer_digest_matches_manifest?(
+               file_map,
+               manifest_file,
+               renderer_file,
+               renderer_bytes
+             ) do
         MapSet.put(acc, renderer_file)
       else
         _ -> acc
@@ -196,15 +211,15 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
     end
   end
 
-  defp renderer_digest_matches_manifest?(file_map, manifest_file, renderer_bytes) do
-    expected =
+  defp renderer_digest_matches_manifest?(file_map, manifest_file, renderer_file, renderer_bytes) do
+    renderer_info =
       case Map.get(file_map, manifest_file) do
-        %{"renderer" => %{"sha256" => sha}} when is_binary(sha) ->
-          sha
+        %{"renderer" => %{} = renderer} ->
+          renderer
 
         bytes when is_binary(bytes) ->
           case Jason.decode(bytes) do
-            {:ok, %{"renderer" => %{"sha256" => sha}}} when is_binary(sha) -> sha
+            {:ok, %{"renderer" => %{} = renderer}} -> renderer
             _ -> nil
           end
 
@@ -212,11 +227,14 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
           nil
       end
 
-    if is_binary(expected) do
-      normalized = String.downcase(expected)
-      Regex.match?(@hex64_regex, normalized) and sha256_hex(renderer_bytes) == normalized
+    with %{"sha256" => expected, "artifact" => artifact}
+         when is_binary(expected) and is_binary(artifact) <- renderer_info,
+         true <- artifact == Path.basename(renderer_file),
+         normalized = String.downcase(expected),
+         true <- Regex.match?(@hex64_regex, normalized) do
+      sha256_hex(renderer_bytes) == normalized
     else
-      false
+      _ -> false
     end
   end
 
@@ -245,7 +263,7 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
     if safe_relative_segments?(path) do
       case String.split(path, "/") do
         ["dashboard_packages", ^expected_slug, filename] ->
-          filename != "manifest.json" and String.ends_with?(filename, [".js", ".mjs", ".wasm"])
+          filename in @allowed_renderer_filenames
 
         _ ->
           false
@@ -384,8 +402,7 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
               | acc
             ]
 
-          in_headers? and MapSet.member?(@forbidden_header_names, String.downcase(key)) and
-              not placeholder_only?(val) ->
+          in_headers? and MapSet.member?(@forbidden_header_names, String.downcase(key)) ->
             [
               %{
                 file: file,
@@ -460,6 +477,4 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
   end
 
   defp placeholder_only?(val) when is_binary(val), do: Regex.match?(@placeholder_only_regex, val)
-  defp placeholder_only?(%{"$pack_param" => param}) when is_binary(param), do: true
-  defp placeholder_only?(_other), do: false
 end

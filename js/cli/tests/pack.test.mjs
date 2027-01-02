@@ -401,6 +401,38 @@ test("pack validate enforces SecretFreeValidator parity against secret keys, tok
   assert.notEqual(r3.code, 0)
   assert.match(r3.stderr, /secret_token_literal/)
   assert.match(r3.stderr, /README\.md/)
+
+  // 4. Newly aligned SecretFreeValidator keys, headers, token prefixes, and auth schemes
+  const syntheticGhr = "ghr_" + "y".repeat(24)
+  const syntheticAws4 = "AWS4-HMAC-SHA256 " + "Credential=SYNTHETIC/20260101/us-east-1/s3/aws4_request"
+  const r4Dir = await createSamplePackDir({
+    checkDoc: {
+      schema_version: 1,
+      slug: "storage-entitlement-utilization",
+      nodes: [
+        {
+          id: "http_1",
+          kind: "http_request",
+          config: {
+            url: "https://api.example.test/health",
+            github_token: "placeholder",
+            headers: {
+              "x-gitlab-token": "placeholder",
+              "x-custom-auth": "Token " + "a".repeat(12),
+            },
+          },
+        },
+      ],
+      edges: [],
+    },
+    readme: `# Docs\n${syntheticGhr}\nAuthorization: ${syntheticAws4}\n`,
+  })
+  const r4 = await runCli(["pack", "validate", r4Dir])
+  assert.notEqual(r4.code, 0)
+  assert.match(r4.stderr, /forbidden_secret_key.*github_token/)
+  assert.match(r4.stderr, /forbidden_auth_header.*x-gitlab-token/)
+  assert.match(r4.stderr, /literal_auth_credential/)
+  assert.match(r4.stderr, /secret_token_literal/)
 })
 
 test("pack validate rejects unsafe SVGs, unlisted files, symlinks, cyclic check DAGs, and overlapping dashboard panels", async () => {
@@ -982,7 +1014,7 @@ test("pack validate rejects invalid dashboard_package_dependencies fields, SemVe
   assert.match(res.stderr, /duplicate_dashboard_route_slug/)
   assert.match(res.stderr, /undeclared_pack_param/)
 
-  // Valid $pack_param in name and settings is accepted on both dependencies and bundled entries.
+  // Valid string $pack_param in name and defaulted scalar $pack_param in settings are accepted.
   const paramOkDir = await createPackWithDashboardPackage({
     dependencies: [
       {
@@ -990,13 +1022,67 @@ test("pack validate rejects invalid dashboard_package_dependencies fields, SemVe
         version_constraint: "~> 1.0 and >= 1.0.0",
         route_slug: "external-map",
         placement: "map",
-        name: {$pack_param: "utilization_warn_pct"},
+        name: {$pack_param: "dashboard_title"},
         settings: {warn_pct: {$pack_param: "utilization_warn_pct"}},
       },
     ],
   })
+  const paramOkRootPath = join(paramOkDir, "manifest.json")
+  const paramOkRoot = JSON.parse(await readFile(paramOkRootPath, "utf8"))
+  paramOkRoot.config.push(
+    {key: "dashboard_title", type: "string", required: false, default: "External Map"},
+    {key: "optional_no_default", type: "string", required: false},
+  )
+  await writeFile(paramOkRootPath, JSON.stringify(paramOkRoot, null, 2) + "\n")
   const paramOk = await runCli(["pack", "validate", paramOkDir])
   assert.equal(paramOk.code, 0, paramOk.stderr)
+
+  // Numeric/missing-default $pack_param for name, whole-settings $pack_param,
+  // missing-default $pack_param inside settings, and leading-zero SemVer prereleases are rejected.
+  const badParamsDir = await createPackWithDashboardPackage({
+    dependencies: [
+      {
+        dashboard_id: "io.example.numeric-name",
+        version_constraint: ">= 1.0.0-01",
+        name: {$pack_param: "utilization_warn_pct"},
+        settings: {$pack_param: "dashboard_title"},
+      },
+      {
+        dashboard_id: "io.example.missing-default",
+        version_constraint: ">= 1.0.0",
+        name: {$pack_param: "optional_no_default"},
+        settings: {label: {$pack_param: "optional_no_default"}},
+      },
+    ],
+  })
+  const badParamsRootPath = join(badParamsDir, "manifest.json")
+  const badParamsRoot = JSON.parse(await readFile(badParamsRootPath, "utf8"))
+  badParamsRoot.config.push(
+    {key: "dashboard_title", type: "string", required: false, default: "Title"},
+    {key: "optional_no_default", type: "string", required: false},
+  )
+  await writeFile(badParamsRootPath, JSON.stringify(badParamsRoot, null, 2) + "\n")
+  const badParamsRes = await runCli(["pack", "validate", badParamsDir])
+  assert.notEqual(badParamsRes.code, 0)
+  assert.match(badParamsRes.stderr, /invalid_version_constraint/)
+  assert.match(badParamsRes.stderr, /invalid_pack_param_type/)
+  assert.match(badParamsRes.stderr, /invalid_dashboard_package_settings/)
+  assert.match(badParamsRes.stderr, /missing_pack_param_default/)
+
+  // Explicit null resources.dashboard_packages and leading-zero prerelease version are rejected.
+  const nullDashPkgDir = await createPackWithDashboardPackage({version: "1.0.0-01"})
+  const badVerRes = await runCli(["pack", "validate", nullDashPkgDir])
+  assert.notEqual(badVerRes.code, 0)
+  assert.match(badVerRes.stderr, /invalid_dashboard_package_version/)
+
+  const nullListDir = await createSamplePackDir()
+  const nullListRootPath = join(nullListDir, "manifest.json")
+  const nullListRoot = JSON.parse(await readFile(nullListRootPath, "utf8"))
+  nullListRoot.resources.dashboard_packages = null
+  await writeFile(nullListRootPath, JSON.stringify(nullListRoot, null, 2) + "\n")
+  const nullListRes = await runCli(["pack", "validate", nullListDir])
+  assert.notEqual(nullListRes.code, 0)
+  assert.match(nullListRes.stderr, /invalid_resources_dashboard_packages/)
 })
 
 test("pack validate enforces SDK manifest contract and strict sibling directory layout for bundled dashboard packages", async () => {
@@ -1074,4 +1160,36 @@ test("pack validate enforces SDK manifest contract and strict sibling directory 
   const crossRes = await runCli(["pack", "validate", crossDir])
   assert.notEqual(crossRes.code, 0)
   assert.match(crossRes.stderr, /invalid_dashboard_package_renderer_path/)
+
+  // Arbitrary renderer filename (e.g. unrelated.js) is rejected even under the right slug dir.
+  const arbitraryNameDir = await createPackWithDashboardPackage({
+    extraFile: {name: "unrelated.js", content: "export function mount() {}\n"},
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/sample-ops/manifest.json",
+        renderer_file: "dashboard_packages/sample-ops/unrelated.js",
+      },
+    ],
+  })
+  const arbitraryNameRes = await runCli(["pack", "validate", arbitraryNameDir])
+  assert.notEqual(arbitraryNameRes.code, 0)
+  assert.match(arbitraryNameRes.stderr, /invalid_dashboard_package_renderer_path/)
+
+  // Mismatched renderer.artifact basename vs renderer_file is rejected.
+  const mismatchArtifactDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      renderer: {
+        kind: "browser_module",
+        interface_version: "dashboard-browser-module-v1",
+        trust: "trusted",
+        artifact: "renderer.mjs",
+        sha256: "a".repeat(64),
+      },
+    },
+  })
+  const mismatchArtifactRes = await runCli(["pack", "validate", mismatchArtifactDir])
+  assert.notEqual(mismatchArtifactRes.code, 0)
+  assert.match(mismatchArtifactRes.stderr, /dashboard_renderer_artifact_mismatch/)
 })

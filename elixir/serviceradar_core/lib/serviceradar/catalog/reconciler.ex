@@ -102,7 +102,9 @@ defmodule ServiceRadar.Catalog.Reconciler do
            PackManifest.validate_config_values(validated.manifest["config"], merged_raw_config),
          {:ok, default_config} <-
            PackManifest.validate_config_values(validated.manifest["config"], %{}),
-         {:ok, dep_report} <- DependencyChecker.check(validated.manifest, opts),
+         dep_opts =
+           Keyword.put(opts, :bundled_dashboard_packages, validated.dashboard_packages),
+         {:ok, dep_report} <- DependencyChecker.check(validated.manifest, dep_opts),
          :ok <- enforce_dependencies(dep_report, dry_run?, opts),
          {:ok, normalized_bindings} <-
            normalize_and_validate_bindings(
@@ -273,11 +275,10 @@ defmodule ServiceRadar.Catalog.Reconciler do
          {:ok, orphan_plans} <-
            plan_orphans(
              existing_pack,
-             manifest["id"],
+             manifest,
              check_plans,
              rule_plans,
              dashboard_plans,
-             dashboard_package_plans,
              decisions,
              opts
            ) do
@@ -1036,7 +1037,15 @@ defmodule ServiceRadar.Catalog.Reconciler do
          _opts
        ) do
     overrides = maybe_put_map(%{}, "config", config_overrides)
-    sp_meta = build_solution_pack_meta(manifest, dep.dashboard_id, template_fp, overrides)
+
+    sp_meta =
+      build_solution_pack_meta(
+        manifest,
+        dep.dashboard_id,
+        template_fp,
+        overrides,
+        dep
+      )
 
     {:ok,
      %{
@@ -1044,6 +1053,8 @@ defmodule ServiceRadar.Catalog.Reconciler do
        kind: :dashboard_package,
        dashboard_id: dep.dashboard_id,
        dashboard_package_id: dep.matched_package_id,
+       expected_content_hash: Map.get(dep, :expected_content_hash),
+       expected_manifest_sha256: Map.get(dep, :expected_manifest_sha256),
        route_slug: dep.route_slug,
        action: :create,
        diverged?: false,
@@ -1121,7 +1132,13 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
         with :ok <- require_dashboard_instance_edit_auth(existing, act, caller_actor, opts) do
           next_sp_meta =
-            build_solution_pack_meta(manifest, dep.dashboard_id, template_fp, merged_overrides)
+            build_solution_pack_meta(
+              manifest,
+              dep.dashboard_id,
+              template_fp,
+              merged_overrides,
+              dep
+            )
 
           {:ok,
            %{
@@ -1129,6 +1146,8 @@ defmodule ServiceRadar.Catalog.Reconciler do
              kind: :dashboard_package,
              dashboard_id: dep.dashboard_id,
              dashboard_package_id: dep.matched_package_id,
+             expected_content_hash: Map.get(dep, :expected_content_hash),
+             expected_manifest_sha256: Map.get(dep, :expected_manifest_sha256),
              route_slug: dep.route_slug,
              action: act,
              diverged?: diverged?,
@@ -1223,22 +1242,16 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
-  defp require_dashboard_instance_edit_auth(existing, _act, caller_actor, opts) do
-    visibility = field_val(existing, :visibility)
-    owner_id = field_val(existing, :owner_id)
+  defp require_dashboard_instance_edit_auth(existing, act, caller_actor, opts) do
+    ash_action = if act == :delete_orphan, do: :destroy, else: :update
 
-    if visibility in [:public, "public", nil] and is_nil(owner_id) do
-      :ok
-    else
-      case caller_can_edit_dashboard_instance(existing, caller_actor, opts) do
-        {:ok, true} -> :ok
-        {:ok, false} -> {:error, Forbidden.exception([])}
-        {:error, err} -> {:error, err}
-      end
+    case caller_can_edit_dashboard_instance(existing, ash_action, caller_actor, opts) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:error, Forbidden.exception([])}
     end
   end
 
-  defp caller_can_edit_dashboard_instance(existing, caller_actor, opts) do
+  defp caller_can_edit_dashboard_instance(existing, ash_action, caller_actor, opts) do
     cond do
       is_nil(caller_actor) ->
         {:ok, false}
@@ -1247,10 +1260,10 @@ defmodule ServiceRadar.Catalog.Reconciler do
         {:ok, true}
 
       cnpg_dashboard_policy_check?(existing, opts) ->
-        case Ash.can?({existing, :update}, caller_actor) do
-          {:ok, allowed?} -> {:ok, allowed?}
+        case Ash.can({existing, ash_action}, caller_actor, maybe_is: false) do
+          {:ok, allowed?} when is_boolean(allowed?) -> {:ok, allowed?}
           {:error, %Forbidden{}} -> {:ok, false}
-          {:error, err} -> {:error, err}
+          {:error, _err} -> {:ok, false}
         end
 
       true ->
@@ -1279,8 +1292,8 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
   defp cnpg_dashboard_policy_check?(_existing, _opts), do: false
 
-  defp build_solution_pack_meta(manifest, dashboard_id, template_fp, overrides) do
-    %{
+  defp build_solution_pack_meta(manifest, dashboard_id, template_fp, overrides, dep) do
+    base = %{
       "pack_id" => manifest["id"],
       "pack_version" => manifest["version"],
       "managed" => true,
@@ -1288,7 +1301,16 @@ defmodule ServiceRadar.Catalog.Reconciler do
       "parameter_overrides" => overrides,
       "dashboard_id" => dashboard_id
     }
+
+    base
+    |> maybe_put_binary("content_hash", Map.get(dep, :expected_content_hash))
+    |> maybe_put_binary("manifest_sha256", Map.get(dep, :expected_manifest_sha256))
   end
+
+  defp maybe_put_binary(map, key, val) when is_binary(val) and val != "",
+    do: Map.put(map, key, val)
+
+  defp maybe_put_binary(map, _key, _val), do: map
 
   defp get_solution_pack_meta(existing) when is_map(existing) do
     meta = field_val(existing, :metadata) || %{}
@@ -1317,32 +1339,30 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
-  defp plan_orphans(
-         nil,
-         _pack_id,
-         _checks,
-         _rules,
-         _dashboards,
-         _dashboard_packages,
-         _decisions,
-         _opts
-       ), do: {:ok, []}
+  defp plan_orphans(nil, _manifest, _checks, _rules, _dashboards, _decisions, _opts),
+    do: {:ok, []}
 
   defp plan_orphans(
          existing_pack,
-         pack_id,
+         manifest,
          check_plans,
          rule_plans,
          dashboard_plans,
-         dashboard_package_plans,
          decisions,
          opts
        ) do
+    pack_id = manifest["id"]
     prev = field_val(existing_pack, :resource_manifest) || %{}
     next_checks = MapSet.new(check_plans, & &1.slug)
     next_rules = MapSet.new(rule_plans, &{&1.rule_kind, &1.name})
     next_dashboards = MapSet.new(dashboard_plans, & &1.slug)
-    next_dashboard_packages = MapSet.new(dashboard_package_plans, & &1.route_slug)
+
+    next_dashboard_packages =
+      manifest
+      |> DependencyChecker.collect_dashboard_dependencies()
+      |> Enum.filter(&(is_binary(&1.route_slug) and &1.route_slug != ""))
+      |> MapSet.new(& &1.route_slug)
+
     caller_actor = extract_actor(opts)
 
     orphan_checks =
@@ -2299,11 +2319,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
         end),
       "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"]),
       "dashboard_packages" =>
-        dashboard_package_plans
-        |> Enum.reject(&(&1.action == :skipped_detached))
-        |> Enum.map(fn dp ->
-          %{"dashboard_id" => dp.dashboard_id, "route_slug" => dp.route_slug}
-        end)
+        build_resource_manifest_dashboard_packages(
+          existing_pack,
+          manifest,
+          dashboard_package_plans
+        )
     }
 
     source_type = coerce_source_type(Map.get(source, "source_type"))
@@ -2672,11 +2692,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
         end),
       "dashboards" => Enum.map(manifest["resources"]["dashboards"] || [], & &1["slug"]),
       "dashboard_packages" =>
-        dashboard_package_plans
-        |> Enum.reject(&(&1.action == :skipped_detached))
-        |> Enum.map(fn dp ->
-          %{"dashboard_id" => dp.dashboard_id, "route_slug" => dp.route_slug}
-        end)
+        build_resource_manifest_dashboard_packages(
+          existing_pack,
+          manifest,
+          dashboard_package_plans
+        )
     }
 
     pack_rec = %{
@@ -2810,10 +2830,67 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
   ## Helpers & Validation
 
+  defp build_resource_manifest_dashboard_packages(
+         existing_pack,
+         manifest,
+         dashboard_package_plans
+       ) do
+    declared_slugs =
+      manifest
+      |> DependencyChecker.collect_dashboard_dependencies()
+      |> Enum.filter(&(is_binary(&1.route_slug) and &1.route_slug != ""))
+      |> MapSet.new(& &1.route_slug)
+
+    detached_slugs =
+      dashboard_package_plans
+      |> Enum.filter(&(&1.action == :skipped_detached))
+      |> MapSet.new(& &1.route_slug)
+
+    active_entries =
+      dashboard_package_plans
+      |> Enum.reject(&(&1.action == :skipped_detached))
+      |> Enum.map(fn dp ->
+        %{"dashboard_id" => dp.dashboard_id, "route_slug" => dp.route_slug}
+      end)
+
+    active_slugs = MapSet.new(active_entries, & &1["route_slug"])
+
+    retained_entries =
+      existing_pack
+      |> previous_dashboard_package_entries()
+      |> Enum.filter(fn %{"route_slug" => slug} ->
+        MapSet.member?(declared_slugs, slug) and
+          not MapSet.member?(active_slugs, slug) and
+          not MapSet.member?(detached_slugs, slug)
+      end)
+
+    Enum.sort_by(active_entries ++ retained_entries, & &1["route_slug"])
+  end
+
+  defp previous_dashboard_package_entries(nil), do: []
+
+  defp previous_dashboard_package_entries(existing_pack) do
+    existing_pack
+    |> field_val(:resource_manifest)
+    |> Kernel.||(%{})
+    |> Map.get("dashboard_packages", [])
+    |> Enum.flat_map(fn
+      %{"route_slug" => slug} = entry when is_binary(slug) and slug != "" ->
+        [%{"dashboard_id" => entry["dashboard_id"], "route_slug" => slug}]
+
+      %{route_slug: slug} = entry when is_binary(slug) and slug != "" ->
+        [%{"dashboard_id" => entry[:dashboard_id], "route_slug" => slug}]
+
+      _ ->
+        []
+    end)
+  end
+
   defp ensure_validated_pack(
          %{manifest: %{}, files: %{}, checks: _, rules: _, dashboards: _} = v,
          _opts
-       ), do: {:ok, v}
+       ),
+       do: {:ok, Map.put_new(v, :dashboard_packages, [])}
 
   defp ensure_validated_pack(file_map, opts), do: PackManifest.validate_pack_tree(file_map, opts)
 
