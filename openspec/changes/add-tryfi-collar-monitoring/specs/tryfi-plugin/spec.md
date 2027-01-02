@@ -8,13 +8,13 @@ The plugin MUST NOT accept plaintext passwords in assignment configuration or em
 - **GIVEN** a TryFi producer schedule run with a `tryfi_login` `form_urlencoded` grant scoped to `POST https://api.tryfi.com/auth/login` and a non-injecting `tryfi_graphql` grant scoped to `POST https://api.tryfi.com/graphql`
 - **WHEN** the plugin initiates a poll cycle
 - **THEN** it issues `POST https://api.tryfi.com/auth/login` with an empty form body and `ResponseMode: "envelope"` so the agent host injects form credentials via the `tryfi_login` grant matching `allow` rules
-- **AND** it extracts `Set-Cookie` values for subsequent `POST https://api.tryfi.com/graphql` requests authorized by `tryfi_graphql` without receiving, injecting, or logging the account password or cookie values
+- **AND** it extracts `Set-Cookie` values for subsequent `POST https://api.tryfi.com/graphql` requests authorized by `tryfi_graphql` without receiving the account password or logging credentials or cookies
 
 #### Scenario: HTTP 200 login error or 401 session expiry is handled safely
 - **GIVEN** a TryFi login response returning HTTP 200 with a JSON `error` object or a GraphQL response returning HTTP 401 or a GraphQL `Unauthorized` error
 - **WHEN** the plugin processes the response
 - **THEN** a login error fails the poll with a scrubbed diagnostic without retrying endlessly
-- **AND** a GraphQL auth expiry re-authenticates at most once per poll cycle while per-collar GraphQL refusals are logged and skipped without tight-looping
+- **AND** a GraphQL auth expiry re-authenticates at most once per poll cycle while per-collar GraphQL refusals produce a warning in the result without triggering another login
 
 ### Requirement: Null-Safe Modern TryFi GraphQL Polling
 The plugin SHALL query `https://api.tryfi.com/graphql` across all households in `currentUser.userHouseholds` using current non-deprecated TryFi GraphQL fields (`homeLocation`, `ongoingActivity`, `currentActivitySummary(period: DAILY)`, and `restFeed(cursor: null, period: DAY)`), omitting removed fields (`homeCityState`, `walksVersion`, `batteryHealth`, `restSummaryFeed`).

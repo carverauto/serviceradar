@@ -2,7 +2,7 @@
 #
 # This TinyGo plugin is compiled to wasip1 by //build/wasm_plugins. The native
 # go_test below runs the package's unit tests against the vendored SDK and
-# dependencies; the root module carries none of them.
+# dependencies so it exercises the same versions as the WASI build.
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 
 package(default_visibility = ["//visibility:public"])
