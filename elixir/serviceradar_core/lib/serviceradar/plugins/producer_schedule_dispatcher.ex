@@ -10,6 +10,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.NetworkConfig.Watermarks
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginInputPayloadBuilder
@@ -209,13 +210,18 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
           Map.get(resolved, :fields, [])
         )
 
+      delivered_items =
+        items
+        |> Enum.take(max_items)
+        |> Watermarks.attach_target_item_watermarks(fields, opts)
+
       {:ok,
        %{
          "entity" => "devices",
          "query" => query,
          "total" => length(items),
          "truncated" => length(items) > max_items,
-         "items" => Enum.take(items, max_items)
+         "items" => delivered_items
        }}
     else
       {:ok, []} -> {:ok, %{"entity" => "devices", "query" => query, "total" => 0, "items" => []}}
