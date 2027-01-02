@@ -39,6 +39,17 @@ py_test(
 )
 
 py_test(
+    name = "telemetry_writer_compose_test",
+    size = "small",
+    srcs = ["telemetry_writer_compose_test.py"],
+    data = [
+        "generate-certs.sh",
+        "//:docker-compose.yml",
+    ],
+    deps = ["@pyyaml//:yaml"],
+)
+
+py_test(
     name = "collector_credentials_test",
     size = "small",
     srcs = ["collector_credentials_test.py"],

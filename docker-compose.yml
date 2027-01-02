@@ -431,6 +431,10 @@ services:
       # enrichment, maintenance, and wide scheduler fan-out.
       - OBAN_QUEUE_DEFAULT=${OBAN_QUEUE_DEFAULT:-1}
       - OBAN_QUEUE_ALERTS=${OBAN_QUEUE_ALERTS:-1}
+      # Fresh Compose stacks have no pre-1.4.85 inline evaluator cohort; activate
+      # durable alert evaluation so core-elx publishes the telemetry-writer cutover
+      # marker and evaluates alert rules. Override with prepared/draining on upgrades.
+      - SERVICERADAR_ALERT_EVALUATION_MODE=${SERVICERADAR_ALERT_EVALUATION_MODE:-active}
       - OBAN_QUEUE_SERVICE_CHECKS=${OBAN_QUEUE_SERVICE_CHECKS:-1}
       - OBAN_QUEUE_NOTIFICATIONS=${OBAN_QUEUE_NOTIFICATIONS:-1}
       - OBAN_QUEUE_ONBOARDING=${OBAN_QUEUE_ONBOARDING:-1}
@@ -1215,8 +1219,8 @@ services:
       - CNPG_SSLMODE=${CNPG_SSL_MODE:-verify-full}
       - CNPG_TLS_SERVER_NAME=${CNPG_TLS_SERVER_NAME:-cnpg}
       - CNPG_CA_FILE=/etc/serviceradar/certs/root.pem
-      - CNPG_CERT_FILE=/etc/serviceradar/certs/db-client.pem
-      - CNPG_KEY_FILE=/etc/serviceradar/certs/db-client-key.pem
+      - CNPG_CERT_FILE=/etc/serviceradar/certs/db-telemetry-writer.pem
+      - CNPG_KEY_FILE=/etc/serviceradar/certs/db-telemetry-writer-key.pem
       - STARROCKS_ENABLED=${STARROCKS_ENABLED:-false}
       - STARROCKS_FE_URL=${STARROCKS_FE_HTTP:-http://starrocks:8030}
       - STARROCKS_DATABASE=${STARROCKS_DATABASE:-serviceradar}
@@ -1314,6 +1318,7 @@ services:
       - SERVICERADAR_WEB_NG_OBAN_ENABLED=${SERVICERADAR_WEB_NG_OBAN_ENABLED:-true}
       - WEB_NG_OBAN_QUEUE_DEFAULT=${WEB_NG_OBAN_QUEUE_DEFAULT:-1}
       - WEB_NG_OBAN_QUEUE_ALERTS=${WEB_NG_OBAN_QUEUE_ALERTS:-0}
+      - SERVICERADAR_ALERT_EVALUATION_MODE=${SERVICERADAR_ALERT_EVALUATION_MODE:-active}
       - WEB_NG_OBAN_QUEUE_SERVICE_CHECKS=${WEB_NG_OBAN_QUEUE_SERVICE_CHECKS:-1}
       - WEB_NG_OBAN_QUEUE_NOTIFICATIONS=${WEB_NG_OBAN_QUEUE_NOTIFICATIONS:-0}
       - WEB_NG_OBAN_QUEUE_ONBOARDING=${WEB_NG_OBAN_QUEUE_ONBOARDING:-1}

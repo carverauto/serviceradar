@@ -272,6 +272,9 @@ generate_cert "cnpg" "cnpg.serviceradar" "${CNPG_SAN}"
 # Client cert for DB auth (CN must match DB username)
 generate_cert "db-client" "serviceradar" "DNS:serviceradar,DNS:localhost,IP:127.0.0.1"
 
+# Client cert for telemetry-writer DB auth (CN must match DB username under verify-full)
+generate_cert "db-telemetry-writer" "serviceradar_telemetry_writer" "DNS:serviceradar_telemetry_writer,DNS:telemetry-writer,DNS:localhost,IP:127.0.0.1"
+
 # Client cert for DB superuser tasks (CN must match DB username)
 DB_SUPERUSER="${CNPG_SUPERUSER:-}"
 if [ -z "$DB_SUPERUSER" ] && [ -n "${CNPG_SUPERUSER_FILE:-}" ]; then
