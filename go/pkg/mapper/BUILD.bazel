@@ -118,6 +118,7 @@ go_test(
         "mikrotik_poller_test.go",
         "proxmox_poller_test.go",
         "snmp_broadcast_agent_test.go",
+        "snmp_cdp_test.go",
         "snmp_hardware_test.go",
         "snmp_interface_ipaddr_v6_test.go",
         "snmp_l2_bridge_test.go",

@@ -17,9 +17,11 @@
 package mapper
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -66,4 +68,52 @@ func formatLLDPID(raw string, subtype, macSubtype int32) (id string, literal boo
 		return lldpBinaryIDTag + base64.StdEncoding.EncodeToString([]byte(raw)), true
 	}
 	return raw, !mayBeMAC
+}
+
+func formatCDPOctetString(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+
+	trimmed := bytes.TrimRight(raw, "\x00")
+	if len(trimmed) == 0 {
+		return ""
+	}
+
+	if isPrintableUTF8(trimmed) {
+		return strings.TrimSpace(string(trimmed))
+	}
+
+	if len(raw) == defaultByteLength {
+		return formatMACAddress(raw)
+	}
+
+	return formatColonHex(raw)
+}
+
+func isPrintableUTF8(raw []byte) bool {
+	if !utf8.Valid(raw) {
+		return false
+	}
+
+	for _, r := range string(raw) {
+		if !unicode.IsPrint(r) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func formatColonHex(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+
+	parts := make([]string, len(raw))
+	for i, b := range raw {
+		parts[i] = fmt.Sprintf("%02x", b)
+	}
+
+	return strings.Join(parts, ":")
 }
